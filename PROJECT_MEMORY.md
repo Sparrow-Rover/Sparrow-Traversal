@@ -49,7 +49,7 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 | 1 | sparrow_traverse_core + GoogleTest | DONE: 37 tests pass (17 s Release; also clean under ASan+UBSan) |
 | 2 | Benchmark | DONE: bench/RESULTS.md (laptop only; Orin section marked NOT MEASURED) |
 | 3 | Smoothing + curvature check (> 1/m) | DONE: path_smoothing.hpp, 7 tests, `sparrow_curvature_report` |
-| 4 | Dockerfile + devcontainer | todo (Docker not installed on this Mac: cannot build/run) |
+| 4 | Dockerfile + devcontainer | WRITTEN, NOT BUILT (no Docker on this Mac). devcontainer.json parses as JSON. Core itself builds+tests on arm64 macOS (Apple clang), not yet on Linux aarch64/gcc. |
 | 5 | sparrow_traverse_ros Nav2 plugin | todo - MUST ask user Smac Hybrid-A* coexistence question first and wait |
 | 6 | TraverseGoal msg/action | todo |
 | 7 | Phone web UI | todo |

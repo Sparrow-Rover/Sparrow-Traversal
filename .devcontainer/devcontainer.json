@@ -1,0 +1,27 @@
+{
+  "name": "SPARROW Traverse (ROS 2 Humble)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "workspaceFolder": "/workspaces/Sparrow-Traversal",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/Sparrow-Traversal,type=bind",
+  "remoteUser": "dev",
+  "runArgs": ["--cap-add=NET_ADMIN"],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "ms-python.python",
+        "ms-iot.vscode-ros"
+      ],
+      "settings": {
+        "cmake.sourceDirectory": "${workspaceFolder}/sparrow_traverse_core",
+        "cmake.generator": "Ninja"
+      }
+    }
+  },
+  "forwardPorts": [8080, 9090],
+  "postCreateCommand": "sudo rosdep init 2>/dev/null || true; rosdep update || true"
+}
