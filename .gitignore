@@ -1,0 +1,8 @@
+# Large raw data (not versioned)
+geotiffs/
+*.zip
+# build output
+build/
+**/build/
+.venv/
+__pycache__/

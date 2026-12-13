@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.16)
+project(sparrow_traverse_core LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Header-only library. No ROS, no GDAL.
+add_library(sparrow_traverse_core INTERFACE)
+add_library(sparrow_traverse::core ALIAS sparrow_traverse_core)
+target_include_directories(sparrow_traverse_core INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_compile_features(sparrow_traverse_core INTERFACE cxx_std_17)
+
+option(SPARROW_BUILD_TESTS "Build unit tests" ON)
+option(SPARROW_BUILD_BENCH "Build benchmark" ON)
+option(SPARROW_SANITIZE "ASan+UBSan" OFF)
+
+set(SPARROW_WARN -Wall -Wextra -Wpedantic -Wshadow -Wno-sign-conversion)
+if(SPARROW_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+if(SPARROW_BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.14.0)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+  enable_testing()
+  add_executable(sparrow_core_tests tests/test_mock.cpp tests/test_dem.cpp)
+  target_link_libraries(sparrow_core_tests PRIVATE sparrow_traverse_core GTest::gtest_main)
+  target_compile_options(sparrow_core_tests PRIVATE ${SPARROW_WARN})
+  include(GoogleTest)
+  gtest_discover_tests(sparrow_core_tests)
+endif()
+
+if(SPARROW_BUILD_BENCH AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/bench/benchmark.cpp)
+  add_executable(sparrow_bench bench/benchmark.cpp)
+  target_link_libraries(sparrow_bench PRIVATE sparrow_traverse_core)
+  target_compile_options(sparrow_bench PRIVATE ${SPARROW_WARN})
+endif()
