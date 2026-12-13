@@ -15,6 +15,7 @@ target_include_directories(sparrow_traverse_core INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_compile_features(sparrow_traverse_core INTERFACE cxx_std_17)
+set_target_properties(sparrow_traverse_core PROPERTIES EXPORT_NAME core)
 
 option(SPARROW_BUILD_TESTS "Build unit tests" ON)
 option(SPARROW_BUILD_BENCH "Build benchmark" ON)
@@ -34,7 +35,7 @@ if(SPARROW_BUILD_TESTS)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(googletest)
   enable_testing()
-  add_executable(sparrow_core_tests tests/test_mock.cpp tests/test_dem.cpp tests/test_smoothing.cpp)
+  add_executable(sparrow_core_tests tests/test_mock.cpp tests/test_dem.cpp tests/test_smoothing.cpp tests/test_planner.cpp)
   target_link_libraries(sparrow_core_tests PRIVATE sparrow_traverse_core GTest::gtest_main)
   target_compile_options(sparrow_core_tests PRIVATE ${SPARROW_WARN})
   include(GoogleTest)
@@ -50,3 +51,12 @@ endif()
 add_executable(sparrow_curvature_report examples/curvature_report.cpp)
 target_link_libraries(sparrow_curvature_report PRIVATE sparrow_traverse_core)
 target_compile_options(sparrow_curvature_report PRIVATE ${SPARROW_WARN})
+
+# ---- install + export so the ROS package can find_package(sparrow_traverse_core) ----
+include(GNUInstallDirs)
+install(DIRECTORY include/ DESTINATION include)
+install(TARGETS sparrow_traverse_core EXPORT sparrow_traverse_coreTargets)
+install(EXPORT sparrow_traverse_coreTargets NAMESPACE sparrow_traverse:: DESTINATION share/sparrow_traverse_core/cmake)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/sparrow_traverse_coreConfig.cmake
+"include(\"\${CMAKE_CURRENT_LIST_DIR}/sparrow_traverse_coreTargets.cmake\")\n")
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sparrow_traverse_coreConfig.cmake DESTINATION share/sparrow_traverse_core/cmake)

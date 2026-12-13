@@ -114,3 +114,13 @@ TEST(Smoothing, SlalomPlannedPathViolatesOnHalfMetreCellsButNotOnFiveMetreCells)
     }
   }
 }
+
+TEST(Smoothing, ReversalCuspIsReportedAndTerminates) {
+  // Regression: a 180-degree reversal used to produce an unbounded fillet tangent and an effectively endless loop.
+  auto s = smoothPath({{0, 0}, {5, 0}, {2, 0}}, 1.0, 0.1);
+  ASSERT_EQ(s.violations.size(), 1u);
+  EXPECT_GT(s.violations[0].curvature, 100.0);
+  EXPECT_LT(s.pts.size(), 1000u);
+  EXPECT_TRUE(std::isfinite(s.length_m));
+  EXPECT_LT(s.length_m, 20.0);
+}

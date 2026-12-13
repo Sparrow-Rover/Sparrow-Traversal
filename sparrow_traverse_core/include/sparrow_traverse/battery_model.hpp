@@ -55,6 +55,7 @@ class PlaceholderBatteryModel final : public IBatteryModel {
     return std::min(p_.capacity_wh, soc - power * e.duration_s / 3600.0);
   }
   const PlaceholderBatteryParams& params() const { return p_; }
+  void setInitialWh(double wh) { p_.initial_wh = std::min(wh, p_.capacity_wh); }  // live state of charge
  private:
   PlaceholderBatteryParams p_;
 };

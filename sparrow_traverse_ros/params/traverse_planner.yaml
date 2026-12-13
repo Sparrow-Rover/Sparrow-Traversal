@@ -1,0 +1,30 @@
+# Nav2 planner_server snippet: SPARROW's planner REPLACES Smac Hybrid-A* (decision recorded in PROJECT_MEMORY.md).
+# Every number is a placeholder (TBD) unless the project fixes it.
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 1.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "sparrow_traverse_ros/TraversePlannerPlugin"
+      grid_file: "/opt/sparrow/grid.spgrid"   # produced offline by the Python preprocessing tool (step 10)
+      global_frame: "map"
+      mode: "fastest"                         # fastest | safest   (runtime-settable)
+      sunlight_only: false                    # runtime-settable
+      sun_slot_offset: 0                      # runtime-settable mission clock
+      battery_wh: -1.0                        # runtime-settable; <0 = model initial. Model is a PLACEHOLDER.
+      # Hard slope limits. 25 vs 30 deg climb requirement is unresolved in the project: keep these as parameters.
+      fastest.climb_deg: 25.0
+      fastest.cross_deg: 25.0                 # TBD - not specified for Fastest
+      safest.climb_deg: 16.0
+      safest.cross_deg: 12.0
+      sunlight: false                         # shadows as hard obstacles by default
+      battery.enabled: false
+      battery_eps: 0.0                        # 0 = exact; >0 trades optimality for speed (see bench/RESULTS.md)
+      search_method: "astar"                  # astar | dijkstra
+      max_nodes: 2097152                      # memory bound on search labels
+      max_expansions: 0                       # 0 = unlimited. Set from Orin measurements (MR-521: 2 s replan)
+      r_min_m: 1.0                            # MR-621 minimum turn radius (wheel config)
+      output_step_m: 0.25
+      reject_on_curvature: true               # never hand the controller a path it cannot drive
+      keepout_rects: []                       # [x0, y0, x1, y1, ...] map-frame metres
+      geofence: []                            # [x, y, x, y, ...] >= 3 vertices

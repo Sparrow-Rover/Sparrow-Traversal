@@ -1,0 +1,9 @@
+<class_libraries>
+  <library path="sparrow_traverse_planner">
+    <class name="sparrow_traverse_ros/TraversePlannerPlugin"
+           type="sparrow_traverse_ros::TraversePlannerPlugin"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>Deterministic space-time A* traverse planner (slope/shadow/battery hard constraints).</description>
+    </class>
+  </library>
+</class_libraries>

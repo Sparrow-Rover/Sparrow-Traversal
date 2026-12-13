@@ -99,7 +99,9 @@ class DemEnvironment final : public IEnvironment {
   int width() const override { return g_.w; }
   int height() const override { return g_.h; }
   bool timeDependent() const override { return sun_ != nullptr; }
-  int horizon() const override { return sun_ ? sun_->horizon() : 1; }
+  // Sun clock offset: plan slot t maps to schedule slot t + offset (mission clock at plan time).
+  void setSunSlotOffset(int slots) { sun_offset_ = slots; }
+  int horizon() const override { return sun_ ? std::max(1, sun_->horizon() - sun_offset_) : 1; }
   bool cellFree(int x, int y) const override { return g_.in(x, y) && !keepOut(x, y); }
   bool batteryEnabled() const override { return bat_ != nullptr; }
   double initialBattery() const override { return bat_ ? bat_->initialWh() : 0.0; }
@@ -114,8 +116,8 @@ class DemEnvironment final : public IEnvironment {
       const int x2 = s.x + mv[0], y2 = s.y + mv[1];
       bool lit = false;
       if (sun_) {
-        if (tn >= sun_->horizon()) continue;
-        lit = sun_->lit(x2, y2, tn);
+        if (tn >= horizon()) continue;
+        lit = sun_->lit(x2, y2, tn + sun_offset_);
         if (!lit) continue;  // may occupy a cell only if lit at the slot it arrives
       }
       double nb = 0.0;
@@ -128,7 +130,7 @@ class DemEnvironment final : public IEnvironment {
     }
     if (sun_) {  // wait: only on cells lit at the next slot
       const int tn = s.t + 1;
-      if (tn < sun_->horizon() && sun_->lit(s.x, s.y, tn)) {
+      if (tn < horizon() && sun_->lit(s.x, s.y, tn + sun_offset_)) {
         double nb = 0.0;
         if (bat_) {
           BatteryEdgeInfo info{cfg_.sun.slot_s, 0.0, 0.0, 0.0, true, true};
@@ -159,6 +161,7 @@ class DemEnvironment final : public IEnvironment {
   const IBatteryModel* bat_;
   std::vector<float> gx_, gy_, hazard_;
   double vmax_;
+  int sun_offset_ = 0;
 };
 
 }  // namespace sparrow

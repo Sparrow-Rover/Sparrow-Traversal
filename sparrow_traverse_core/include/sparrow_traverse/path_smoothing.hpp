@@ -103,15 +103,13 @@ inline SmoothedPath smoothPath(const std::vector<Vec2>& poly, double r_min, doub
     const double capP = (i - 1 == 0) ? Lp : 0.5 * Lp;
     const double capN = (i + 1 == n - 1) ? Ln : 0.5 * Ln;
     const double avail = std::min(capP, capN);
-    const double tn = std::tan(0.5 * dth);
+    // Clamp the half-angle just below 90 deg: a reversal (cusp) has tan -> infinity, which would make the
+    // tangent length unbounded. With the clamp a cusp becomes a very tight arc that is REPORTED as a violation.
+    const double tn = std::tan(std::min(0.5 * dth, 1.5707963267948966 - 1e-3));
     const double need = r_min * tn;
     double R = r_min;
     ++out.corners;
-    if (dth > 3.141592653589793 - 1e-6) {  // reversal: no finite radius exists
-      R = 1e-3;
-    } else if (need > avail) {
-      R = std::max(1e-3, avail / tn);
-    }
+    if (need > avail) R = avail / tn;
     if (R < r_min - 1e-9) {
       CornerViolation cv;
       cv.vertex = int(i);
@@ -142,7 +140,7 @@ inline SmoothedPath smoothPath(const std::vector<Vec2>& poly, double r_min, doub
   for (std::size_t i = 1; i < n; ++i) {
     const Vec2 target = (i + 1 < n && f[i].active) ? f[i].A : poly[i];
     const double d = std::hypot(target.x - cur.x, target.y - cur.y);
-    const int k = std::max(1, int(std::ceil(d / step_m)));
+    const int k = std::min(1000000, std::max(1, int(std::ceil(d / step_m))));  // hard bound: never run away
     for (int j = 1; j <= k; ++j) push({cur.x + (target.x - cur.x) * j / k, cur.y + (target.y - cur.y) * j / k}, 0.0);
     if (i + 1 < n && f[i].active) {
       const Fillet& fl = f[i];

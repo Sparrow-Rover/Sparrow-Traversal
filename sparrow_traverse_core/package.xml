@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sparrow_traverse_core</name>
+  <version>0.1.0</version>
+  <description>SPARROW traverse planner core: header-only C++17, no ROS, no GDAL.</description>
+  <maintainer email="todo@example.com">SPARROW Team 35</maintainer>
+  <license>TODO</license>
+  <buildtool_depend>cmake</buildtool_depend>
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>
