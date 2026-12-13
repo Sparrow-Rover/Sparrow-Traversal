@@ -47,8 +47,8 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 | # | Step | Status |
 |---|------|--------|
 | 1 | sparrow_traverse_core + GoogleTest | DONE: 37 tests pass (17 s Release; also clean under ASan+UBSan) |
-| 2 | Benchmark | todo |
-| 3 | Smoothing + curvature check (> 1/m) | todo |
+| 2 | Benchmark | DONE: bench/RESULTS.md (laptop only; Orin section marked NOT MEASURED) |
+| 3 | Smoothing + curvature check (> 1/m) | DONE: path_smoothing.hpp, 7 tests, `sparrow_curvature_report` |
 | 4 | Dockerfile + devcontainer | todo (Docker not installed on this Mac: cannot build/run) |
 | 5 | sparrow_traverse_ros Nav2 plugin | todo - MUST ask user Smac Hybrid-A* coexistence question first and wait |
 | 6 | TraverseGoal msg/action | todo |
@@ -66,3 +66,8 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 - Under the default synthetic terrain a 60 m ridge shadows most of the map at 5 deg sun elevation; sunlight tests use ridge-free terrain (`makeSunTerrain`).
 - With default placeholders the planner never chose to wait in the tests (waits=0): waiting costs time and the 40 W solar gain < 60 W base load, so waiting never recovers charge.
 - Build/test commands: `cmake -S sparrow_traverse_core -B <build> -G Ninja && cmake --build <build> && <build>/sparrow_core_tests` (cmake/ninja come from the scratch venv; GoogleTest v1.14.0 via FetchContent).
+
+## Findings from steps 2-3 (tell the user)
+- Laptop (M1) benchmark: static 3.5 ms (96^2) / 33 ms (256^2); sunlight 74 ms / **1.94 s median, 3.6 s max** (MR-521 budget is 2 s: at risk on the Orin); exact battery labels hit the cap at 256^2; `battery_eps=0.05` fixes static+battery but only partly sunlight+battery. Failing/infeasible plans dominate cost.
+- Curvature: fillet smoothing at r_min = 1 m. Violations appear only when large turns sit on short legs. Slalom layout: 0 violations at 5 m cells, 10 violations (max 4/m) at 0.5 m cells. => if the 1:10 horizontal rescale is used (0.5 m cells) the planner needs a curvature-aware step, not just reporting.
+- Smoothing + sub-cell bilinear heights can exceed the planner's edge-slope check: on the 96x96 demo terrain at 5 m cells, 44 smoothed samples were > 25 deg (max 30.1). Planner checks centre-to-centre slopes only. Options (undecided): plan with a margin below the limit, or re-validate and reject.
