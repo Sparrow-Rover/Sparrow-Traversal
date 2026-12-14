@@ -55,3 +55,7 @@ TBD placeholder to be set from Orin measurements). A route too large for the win
 - **Search replay.** The planner can record every expanded node (opt-in, zero cost when off). The map replays the search (purple to yellow by expansion order, white current branch) before each leg's final path is drawn.
 - **Real-terrain finding (informational).** On 40 random 0.6-2 km legs near the pole: Fastest 17 ok; Safest almost all unreachable under the 16/12 deg limits on 5 m data. `smoothed_path_invalid` is genuine roughness.
 - Stop request is NOT SENT in standalone mode (no ROS link yet). The 25 vs 30 deg slope requirement is still unresolved.
+
+- **Map layers** (Display card): Relief (hillshade), Elevation (colour, auto-contrast over the 2nd-98th percentile of the view) and Slope (0-30 deg colour). The "Average Sun visibility" map is a different LOLA product that is not in `geotiffs/`; it is not derivable from `ldem` alone.
+- **Charts:** elevation, battery used (cumulative Wh), power draw (W), projected battery. All battery/power numbers are the placeholder model.
+- **Export:** `.json` = full route (legs, profiles, request); `.csv` = one row per profile sample (leg, x, y, distance, time, elevation, slope, battery, energy used, power) with the totals in `#` header lines.

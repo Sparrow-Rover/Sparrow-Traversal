@@ -342,6 +342,25 @@ class GroundControlTests : public QObject {
     QVERIFY(opt.ok);
     QVERIFY(opt.time < given.time);
   }
+  void csvExportHasEverySampleAndEnergyColumns() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    b.setRover(50, 50); b.addWaypoint(300, 300);
+    QVERIFY(b.planBlocking().ok);
+    const auto& S = b.route().samples;
+    QVERIFY(S.size() > 3);
+    QVERIFY(S.last().used > 0); QCOMPARE(S.first().used, 0.0);
+    bool anyPower = false; for (const Sample& s : S) anyPower = anyPower || s.pw > 0;
+    QVERIFY(anyPower);
+    const QString path = d.filePath("out.csv");
+    QVERIFY(b.exportPlan(path));
+    QFile f(path); QVERIFY(f.open(QIODevice::ReadOnly));
+    const QList<QByteArray> lines = f.readAll().split('\n');
+    int dataRows = 0; bool header = false;
+    for (const QByteArray& l : lines) { if (l.startsWith("leg,x_m")) header = true; else if (header && !l.isEmpty()) ++dataRows; }
+    QVERIFY(header); QCOMPARE(dataRows, int(S.size()));
+  }
   void autoPlanRunsOnWorkerAndDeliversResult() {
     QTemporaryDir d;
     Backend b; QString err;

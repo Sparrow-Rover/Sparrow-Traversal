@@ -1,6 +1,7 @@
 #include "backend.h"
 #include <chrono>
 #include <QFile>
+#include <QTextStream>
 #include <QJsonArray>
 #include <QLocale>
 #include <QJsonDocument>
@@ -74,6 +75,15 @@ RouteView parseRoute(const QJsonObject& o, QString* err) {
     }
     R.legs.push_back(std::move(L));
     ++idx;
+  }
+  // energy drawn so far and power draw (central difference over +-4 samples smooths the profile's quantisation)
+  const int ns = R.samples.size();
+  for (int i = 0; i < ns; ++i) {
+    Sample& s = R.samples[i];
+    s.used = std::max(0.0, R.samples.first().wh - s.wh);
+    const int a = std::max(0, i - 4), b = std::min(ns - 1, i + 4);
+    const double dt = R.samples[b].t - R.samples[a].t;
+    s.pw = dt > 1e-9 ? std::max(0.0, (R.samples[a].wh - R.samples[b].wh) * 3600.0 / dt) : 0.0;
   }
   return R;
 }
@@ -392,7 +402,34 @@ void Backend::requestStop() {
 }
 
 // ------------------------------------------------------------------------------------------------ export / import
+bool Backend::exportCsv(const QString& path) {
+  if (!route_.valid || route_.samples.isEmpty()) { emit toast("Nothing to export yet.", true); return false; }
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) { emit toast("Cannot write " + path + ": " + f.errorString(), true); return false; }
+  const RouteView& R = route_;
+  QTextStream o(&f);
+  o << "# Sparrow ground control route export. Battery, power and time are PLACEHOLDER MODEL ESTIMATES, not measurements.\n";
+  o << "# mode," << R.mode << ",sunlight_only," << (R.sun ? "yes" : "no") << ",route_ok," << (R.ok ? "yes" : "no") << "\n";
+  o << "# total_distance_m," << QString::number(R.dist, 'f', 1) << ",total_time_s," << QString::number(R.time, 'f', 1) << ",battery_end_wh,"
+    << QString::number(R.endWh, 'f', 2) << ",battery_min_wh," << QString::number(R.minWh, 'f', 2) << ",battery_floor_wh," << QString::number(R.floorWh, 'f', 2) << "\n";
+  o << "# planning_ms," << QString::number(R.planMs, 'f', 0) << ",planning_cell_m," << QString::number(R.planCellM, 'f', 1) << ",coordinates,local map frame metres (x east, y north)\n";
+  o << "# leg,ok,distance_m,time_s,max_slope_deg,battery_start_wh,battery_end_wh,nodes_expanded\n";
+  for (int i = 0; i < R.legs.size(); ++i) {
+    const LegView& L = R.legs[i];
+    o << "# " << i + 1 << "," << (L.ok ? "yes" : "no") << "," << QString::number(L.dist, 'f', 1) << "," << QString::number(L.time, 'f', 1) << ","
+      << QString::number(L.maxSlope, 'f', 1) << "," << QString::number(L.batStart, 'f', 1) << "," << QString::number(L.batEnd, 'f', 1) << "," << L.expanded << "\n";
+  }
+  o << "leg,x_m,y_m,distance_m,time_s,elevation_m,slope_deg,battery_wh,energy_used_wh,power_w\n";
+  for (const Sample& s : R.samples)
+    o << s.leg + 1 << "," << QString::number(s.x, 'f', 2) << "," << QString::number(s.y, 'f', 2) << "," << QString::number(s.d, 'f', 2) << ","
+      << QString::number(s.t, 'f', 2) << "," << QString::number(s.z, 'f', 2) << "," << QString::number(s.slope, 'f', 2) << ","
+      << QString::number(s.wh, 'f', 3) << "," << QString::number(s.used, 'f', 3) << "," << QString::number(s.pw, 'f', 1) << "\n";
+  emit toast("Exported " + path, false);
+  return true;
+}
+
 bool Backend::exportPlan(const QString& path) {
+  if (path.endsWith(".csv", Qt::CaseInsensitive)) return exportCsv(path);
   if (!route_.valid) { emit toast("Nothing to export yet.", true); return false; }
   bool ok; QString err;
   const QByteArray req = buildRequest(ok, err);

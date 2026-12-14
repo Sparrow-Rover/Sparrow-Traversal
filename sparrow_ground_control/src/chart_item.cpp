@@ -24,6 +24,7 @@ void ChartItem::paint(QPainter* p) {
   double ymin = 1e300, ymax = -1e300;
   const bool bat = kind_ == "battery";
   if (bat) { ymin = 0; ymax = R.capWh > 0 ? R.capWh : 330; }
+  else if (zeroBased()) { ymin = 0; for (const Sample& s : S) ymax = std::max(ymax, yOf(s)); ymax = std::max(1.0, ymax * 1.1); }
   else { for (const Sample& s : S) { ymin = std::min(ymin, yOf(s)); ymax = std::max(ymax, yOf(s)); } const double pad = std::max(1.0, (ymax - ymin) * 0.1); ymin -= pad; ymax += pad; }
   auto X = [&](double v) { return kL + v / xmax * (w - kL - kR); };
   auto Y = [&](double v) { return h - kB - (v - ymin) / (ymax - ymin) * (h - kB - kT); };
@@ -35,7 +36,7 @@ void ChartItem::paint(QPainter* p) {
   }
   p->setPen(QColor("#697786"));
   for (int i = 0; i <= 4; ++i) { const double v = xmax * i / 4, x = std::min(w - 24, std::max(double(kL), X(v))); p->drawText(QRectF(x - 30, h - kB + 3, 60, 14), Qt::AlignHCenter, xLabel(v)); }
-  const QVector<double>& bounds = bat ? R.boundsT : R.boundsD;
+  const QVector<double>& bounds = timeAxis() ? R.boundsT : R.boundsD;
   p->setPen(QPen(QColor("#33414f"), 1, Qt::DashLine));
   for (int i = 0; i + 1 < bounds.size(); ++i) p->drawLine(QPointF(X(bounds[i]), kT), QPointF(X(bounds[i]), h - kB));
   if (bat && R.floorWh > 0) {
@@ -44,7 +45,7 @@ void ChartItem::paint(QPainter* p) {
   }
   QPolygonF line;
   for (const Sample& s : S) line << QPointF(X(xOf(s)), Y(yOf(s)));
-  const QColor ink = bat ? QColor("#4c9aff") : QColor("#a78bfa");  // one categorical hue per chart; status colours are reserved
+  const QColor ink = bat ? QColor("#4c9aff") : kind_ == "used" ? QColor("#22d3ee") : kind_ == "power" ? QColor("#fbbf24") : QColor("#a78bfa");  // one categorical hue per chart; status colours are reserved
   QPolygonF area = line; area << QPointF(X(xOf(S.last())), h - kB) << QPointF(X(xOf(S.first())), h - kB);
   QColor fill = ink; fill.setAlpha(34); p->setPen(Qt::NoPen); p->setBrush(fill); p->drawPolygon(area);
   p->setPen(QPen(ink, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->setBrush(Qt::NoBrush); p->drawPolyline(line);

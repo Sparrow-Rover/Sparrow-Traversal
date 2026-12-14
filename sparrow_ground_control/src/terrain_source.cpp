@@ -124,7 +124,22 @@ MapView TerrainSource::fit(int pxW, int pxH) const {
   return v;
 }
 
-QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg) const {
+namespace {
+struct Stop { double t; int r, g, b; };
+// Perceptually ordered dark-blue -> cyan -> green -> yellow ramp (viridis-like), the usual look of LOLA colour maps.
+QRgb ramp(double t) {
+  static const Stop S[] = {{0.00, 68, 1, 84}, {0.25, 59, 82, 139}, {0.50, 33, 144, 140}, {0.75, 93, 201, 99}, {1.00, 253, 231, 37}};
+  t = std::min(1.0, std::max(0.0, t));
+  for (int i = 0; i < 4; ++i)
+    if (t <= S[i + 1].t) {
+      const double f = (t - S[i].t) / (S[i + 1].t - S[i].t);
+      return qRgb(int(S[i].r + f * (S[i + 1].r - S[i].r)), int(S[i].g + f * (S[i + 1].g - S[i].g)), int(S[i].b + f * (S[i + 1].b - S[i].b)));
+    }
+  return qRgb(253, 231, 37);
+}
+}  // namespace
+
+QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg, int style) const {
   QImage img(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
   img.fill(Qt::transparent);
   if (!z_ || pxW <= 0 || pxH <= 0) return img;
@@ -146,6 +161,24 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
   lightVec(315.0, 24.0, Lx, Ly, Lz);
   lightVec(120.0, 55.0, Fx, Fy, Fz);
   const double zrange = std::max(1e-6, zmax_ - zmin_);
+  // Elevation colours stretch over the 2nd-98th percentile of what is on screen (auto-contrast), so local relief shows
+  // instead of saturating against the 7 km range of the whole map.
+  double cLo = zmin_, cHi = zmax_;
+  if (style == 1) {
+    std::vector<double> sm;
+    for (int iy = 0; iy < 40; ++iy)
+      for (int ix = 0; ix < 40; ++ix) {
+        const double wx = v.vx + (ix + 0.5) / 40.0 * pxW / v.s, wy = v.vy + (iy + 0.5) / 40.0 * pxH / v.s;
+        if (wx < ox_ || wx > ox_ + (w_ - 1) * cell_ || wy < oy_ || wy > oy_ + (h_ - 1) * cell_) continue;
+        const double z = bil(r, ((wx - ox_) / cell_ - (r.f - 1) * 0.5) / r.f, ((wy - oy_) / cell_ - (r.f - 1) * 0.5) / r.f);
+        if (std::isfinite(z)) sm.push_back(z);
+      }
+    if (sm.size() > 20) {
+      std::sort(sm.begin(), sm.end());
+      cLo = sm[sm.size() * 2 / 100]; cHi = sm[sm.size() * 98 / 100];
+      if (cHi - cLo < 5.0) cHi = cLo + 5.0;
+    }
+  }
   const double steepTan = steepDeg > 0 ? std::tan(steepDeg * M_PI / 180.0) : 1e300;
   const double x0 = ox_ - cell_ / 2, x1 = ox_ + (w_ - 0.5) * cell_, y0 = oy_ - cell_ / 2, y1 = oy_ + (h_ - 0.5) * cell_;
   for (int py = 0; py < pxH; ++py) {
@@ -173,6 +206,13 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       double lum = (0.10 + 0.78 * key + 0.16 * fill) * ao * grain;
       lum = std::pow(std::min(1.0, std::max(0.0, lum)), 0.85);
       const double tone = 0.92 + 0.16 * t;  // higher ground slightly brighter (older, less space-weathered)
+      if (style == 1 || style == 2) {  // colour map modulated by the relief shading so craters stay readable
+        const double u = style == 1 ? (z - cLo) / (cHi - cLo) : std::atan(std::hypot(gx, gy)) * 180.0 / M_PI / 30.0;
+        const QRgb c = ramp(u);
+        const double m = 0.45 + 0.85 * lum;
+        line[px] = qRgb(int(std::min(255.0, qRed(c) * m)), int(std::min(255.0, qGreen(c) * m)), int(std::min(255.0, qBlue(c) * m)));
+        continue;
+      }
       double rr = 255 * lum * 0.80 * tone * 1.04, gg = 255 * lum * 0.80 * tone * 1.00, bb = 255 * lum * 0.80 * tone * 0.93;
       if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.80 + 229 * 0.20; gg = gg * 0.80 + 72 * 0.20; bb = bb * 0.80 + 77 * 0.20; }
       line[px] = qRgb(int(std::min(255.0, rr)), int(std::min(255.0, gg)), int(std::min(255.0, bb)));

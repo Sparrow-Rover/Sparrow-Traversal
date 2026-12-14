@@ -62,9 +62,10 @@ void MapViewItem::startRender() {
   const TerrainSource* t = &b_->terrain();
   const MapView v = v_;
   const int w = int(width()), h = int(height());
-  const double steep = b_->showSteep() ? b_->steepLimitDeg() : 0.0;
+  const double steep = b_->showSteep() && b_->mapStyle() == 0 ? b_->steepLimitDeg() : 0.0;
+  const int style = b_->mapStyle();
   renderedView_ = v;
-  watcher_->setFuture(QtConcurrent::run([t, v, w, h, steep] { return t->render(v, w, h, steep); }));
+  watcher_->setFuture(QtConcurrent::run([t, v, w, h, steep, style] { return t->render(v, w, h, steep, style); }));
 }
 
 void MapViewItem::paint(QPainter* p) {

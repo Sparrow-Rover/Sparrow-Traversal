@@ -23,10 +23,12 @@ class ChartItem : public QQuickPaintedItem {
   void hoverMoveEvent(QHoverEvent* e) override;
   void hoverLeaveEvent(QHoverEvent* e) override;
  private:
-  double xOf(const Sample& s) const { return kind_ == "battery" ? s.t : s.d; }
-  double yOf(const Sample& s) const { return kind_ == "battery" ? s.wh : s.z; }
-  QString xLabel(double v) const { return kind_ == "battery" ? b_->fmtTime(v) : b_->fmtDist(v); }
-  QString yLabel(double v) const { return QString::number(v, 'f', 0) + (kind_ == "battery" ? " Wh" : " m"); }
+  bool timeAxis() const { return kind_ == "battery"; }
+  bool zeroBased() const { return kind_ != "elevation"; }
+  double xOf(const Sample& s) const { return timeAxis() ? s.t : s.d; }
+  double yOf(const Sample& s) const { return kind_ == "battery" ? s.wh : kind_ == "used" ? s.used : kind_ == "power" ? s.pw : s.z; }
+  QString xLabel(double v) const { return timeAxis() ? b_->fmtTime(v) : b_->fmtDist(v); }
+  QString yLabel(double v) const { return QString::number(v, 'f', 0) + (kind_ == "battery" || kind_ == "used" ? " Wh" : kind_ == "power" ? " W" : " m"); }
   Backend* b_ = nullptr;
   QString kind_ = "elevation";
   static constexpr int kL = 46, kR = 8, kT = 8, kB = 20;

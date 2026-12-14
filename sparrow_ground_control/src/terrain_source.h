@@ -46,7 +46,7 @@ class TerrainSource {
 
   // Hillshade (+ red overlay where terrain is steeper than steepDeg, if > 0) for the view, size pxW x pxH.
   // Transparent outside the grid. Slope shading at coarse levels is approximate (averaged heights).
-  QImage render(const MapView& v, int pxW, int pxH, double steepDeg) const;
+  QImage render(const MapView& v, int pxW, int pxH, double steepDeg, int style = 0) const;  // style: 0 shaded relief, 1 elevation colour, 2 slope colour
 
   // Copy a window [x0,x1)x[y0,y1) of base cells into a planner grid (origin carried over, so map-frame coordinates
   // stay valid). Returns false if the window is empty.

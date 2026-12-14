@@ -14,7 +14,7 @@
 #include "rover_link.h"
 #include "terrain_source.h"
 
-struct Sample { double d = 0, t = 0, z = 0, wh = 0, slope = 0, x = 0, y = 0; int leg = 0; };
+struct Sample { double d = 0, t = 0, z = 0, wh = 0, slope = 0, x = 0, y = 0; int leg = 0; double used = 0, pw = 0; };  // used = Wh drawn since start, pw = mean power draw (W)
 struct LegView {
   bool ok = false;
   QString reject, message;
@@ -66,6 +66,7 @@ class Backend : public QObject {
   Q_PROPERTY(int sunOffset READ sunOffset WRITE setSunOffset NOTIFY settingsChanged)
   Q_PROPERTY(QString orderMode READ orderMode WRITE setOrderMode NOTIFY settingsChanged)
   Q_PROPERTY(bool autoPlan READ autoPlan WRITE setAutoPlan NOTIFY settingsChanged)
+  Q_PROPERTY(int mapStyle READ mapStyle WRITE setMapStyle NOTIFY settingsChanged)
   Q_PROPERTY(bool showSteep READ showSteep WRITE setShowSteep NOTIFY settingsChanged)
   Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
   Q_PROPERTY(QString planState READ planState NOTIFY planStateChanged)
@@ -111,6 +112,8 @@ class Backend : public QObject {
   bool autoPlan() const { return autoPlan_; }
   QString orderMode() const { return orderMode_; }
   void setOrderMode(const QString& m);
+  int mapStyle() const { return mapStyle_; }
+  void setMapStyle(int s) { s = std::min(2, std::max(0, s)); if (s == mapStyle_) return; mapStyle_ = s; emit settingsChanged(); }
   bool showSteep() const { return showSteep_; }
   QString tool() const { return tool_; }
   QString planState() const { return planState_; }
@@ -175,7 +178,8 @@ class Backend : public QObject {
   void clearKeepouts();
   void planNow();
   void requestStop();
-  bool exportPlan(const QString& path);
+  bool exportPlan(const QString& path);  // ".csv" suffix writes the sample table, anything else the route JSON
+  bool exportCsv(const QString& path);
   bool importPlan(const QString& path);
   void setHoverSample(int i);
   QString fmtDist(double m) const;
@@ -221,6 +225,7 @@ class Backend : public QObject {
   int serial_ = 0;
   QByteArray lastJson_;
   QString planState_ = "idle", planKind_ = "idle";
+  int mapStyle_ = 0;
   QString orderMode_ = "given";
   QTimer* debounce_;
   QFutureWatcher<PlanOutput>* watcher_;

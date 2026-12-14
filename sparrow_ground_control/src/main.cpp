@@ -23,6 +23,8 @@ int main(int argc, char** argv) {
   QCommandLineOption frameOpt("search-frame", "with --screenshot: freeze the search replay at this fraction 0..1 (default: finished)", "f");
   QCommandLineOption zoomOpt("shot-zoom", "with --screenshot: view window width in metres around the rover (default: fit all)", "m");
   QCommandLineOption offsOpt("shot-offsets", "with --screenshot on a big map: waypoint offsets from the rover in metres, \"dx,dy;dx,dy\"", "list");
+  QCommandLineOption styleOpt("map-style", "map layer: 0 relief, 1 elevation, 2 slope", "n");
+  cli.addOption(styleOpt);
   cli.addOption(gridOpt); cli.addOption(shotOpt); cli.addOption(frameOpt); cli.addOption(zoomOpt); cli.addOption(offsOpt);
   cli.process(app);
   const QString gridPath = cli.value(gridOpt);
@@ -32,6 +34,7 @@ int main(int argc, char** argv) {
   QString err;
   if (!backend.openTerrain(gridPath, &err)) { qCritical("%s", qPrintable(err)); return 1; }
   backend.startOverviews();
+  if (cli.isSet(styleOpt)) backend.setMapStyle(cli.value(styleOpt).toInt());
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("app", &backend);

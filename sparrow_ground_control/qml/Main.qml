@@ -100,6 +100,8 @@ ApplicationWindow {
                                 text: "Pick the waypoint tool on the left rail, then click the map." }
                         }
                         Card { title: "Display"
+                            Text { text: "Map layer"; color: Theme.textDim; font.pixelSize: Theme.fCaption }
+                            Seg { model: [{ value: "0", label: "Relief" }, { value: "1", label: "Elevation" }, { value: "2", label: "Slope" }]; current: String(app.mapStyle); onPicked: (v) => app.mapStyle = Number(v) }
                             Toggle { label: "Shade steep terrain"; hint: "Red where slope exceeds the climb limit"; checked: app.showSteep; onToggled: (v) => app.showSteep = v }
                             Toggle { label: "Re-plan after every edit"; checked: app.autoPlan; onToggled: (v) => app.autoPlan = v }
                         }
@@ -115,6 +117,7 @@ ApplicationWindow {
                 ColumnLayout { Layout.fillWidth: true; Layout.margins: Theme.s4; spacing: Theme.s2
                     Btn { kind: "primary"; icon: "play"; text: "Plan route"; Layout.fillWidth: true; onClicked: app.planNow() }
                     RowLayout { spacing: Theme.s2
+                        Btn { icon: "trash"; text: "Clear"; enabled: app.waypoints.length > 0; Layout.fillWidth: true; onClicked: app.clearWaypoints() }
                         Btn { icon: "export"; text: "Export"; enabled: app.hasRoute; Layout.fillWidth: true; onClicked: exportDlg.open() }
                         Btn { icon: "import"; text: "Import"; Layout.fillWidth: true; onClicked: importDlg.open() } }
                 }
@@ -240,6 +243,10 @@ ApplicationWindow {
                     }
                     Card { title: "Elevation profile"; subtitle: "Along the route"
                         ChartItem { backend: app; kind: "elevation"; Layout.fillWidth: true; Layout.preferredHeight: 150 } }
+                    Card { title: "Battery used"; subtitle: "Cumulative energy drawn along the route (placeholder model)"
+                        ChartItem { backend: app; kind: "used"; Layout.fillWidth: true; Layout.preferredHeight: 150 } }
+                    Card { title: "Power draw"; subtitle: "Estimated watts along the route: climbs cost more (placeholder model)"
+                        ChartItem { backend: app; kind: "power"; Layout.fillWidth: true; Layout.preferredHeight: 150 } }
                     Card { title: "Projected battery"; subtitle: "Model estimate with placeholder values, not a measurement"
                         ChartItem { backend: app; kind: "battery"; Layout.fillWidth: true; Layout.preferredHeight: 170 } }
                     Item { height: Theme.s3 }
@@ -261,7 +268,7 @@ ApplicationWindow {
     Connections { target: app
         function onToast(msg, bad) { tt.text = msg; toastBox.bad = bad; toastBox.visible = true; toastTimer.interval = bad ? 8000 : 3500; toastTimer.restart() } }
 
-    FileDialog { id: exportDlg; title: "Export plan"; fileMode: FileDialog.SaveFile; nameFilters: ["Route JSON (*.json)"]; defaultSuffix: "json"
+    FileDialog { id: exportDlg; title: "Export plan"; fileMode: FileDialog.SaveFile; nameFilters: ["Route JSON, full data (*.json)", "Samples CSV, spreadsheet (*.csv)"]; defaultSuffix: "json"
         onAccepted: app.exportPlan(selectedFile.toString().replace("file://", "")) }
     FileDialog { id: importDlg; title: "Import plan"; fileMode: FileDialog.OpenFile; nameFilters: ["Route JSON (*.json)"]
         onAccepted: app.importPlan(selectedFile.toString().replace("file://", "")) }
