@@ -236,11 +236,17 @@ ApplicationWindow {
                             Icon { name: "alert"; size: 18; color: Theme.bad; Layout.alignment: Qt.AlignTop }
                             Text { text: app.alerts; color: Theme.text; wrapMode: Text.WordWrap; font.pixelSize: Theme.fBody; Layout.fillWidth: true } } }
                     Card { title: "Legs"; visible: app.legs.length > 0
+                        subtitle: app.orderInfo.visible ? "Fastest visiting order" : ""
+                        Rectangle { visible: app.orderInfo.visible === true; Layout.fillWidth: true; implicitHeight: ordCol.implicitHeight + Theme.s3 * 2; radius: Theme.rSm; color: Theme.accentDim; border.color: Theme.accent
+                            Column { id: ordCol; x: Theme.s3; y: Theme.s3; width: parent.width - 2 * Theme.s3; spacing: 3
+                                Text { text: app.orderInfo.sequence || ""; color: Theme.text; font.pixelSize: Theme.fBody; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; width: parent.width }
+                                Text { visible: (app.orderInfo.saving || "") !== ""; text: app.orderInfo.saving || ""; color: Theme.textDim; font.pixelSize: Theme.fCaption; wrapMode: Text.WordWrap; width: parent.width }
+                                Text { text: "Numbers are the order you placed the points in. The map labels show the visiting order."; color: Theme.textFaint; font.pixelSize: Theme.fCaption; wrapMode: Text.WordWrap; width: parent.width } } }
                         Repeater { model: app.legs
                             Rectangle { Layout.fillWidth: true; implicitHeight: legCol.implicitHeight + Theme.s3 * 2; radius: Theme.rSm; color: Theme.bg0; border.color: modelData.ok ? Theme.lineSoft : Theme.bad
                                 Rectangle { width: 3; height: parent.height - 12; radius: 1.5; x: 6; anchors.verticalCenter: parent.verticalCenter; color: modelData.ok ? Theme.legColor(index) : Theme.bad }
                                 Column { id: legCol; x: 18; y: Theme.s3; width: parent.width - 28; spacing: 3
-                                    Text { text: "Leg " + modelData.index + (modelData.ok ? "" : "  ·  " + modelData.reject); color: modelData.ok ? Theme.text : Theme.bad; font.pixelSize: Theme.fBody; font.weight: Font.DemiBold }
+                                    Text { text: "Leg " + modelData.index + "  \u2192  waypoint " + modelData.index + (modelData.placedAs !== modelData.index ? " (placed #" + modelData.placedAs + ")" : "") + (modelData.ok ? "" : "  ·  " + modelData.reject); color: modelData.ok ? Theme.text : Theme.bad; font.pixelSize: Theme.fBody; font.weight: Font.DemiBold }
                                     Text { visible: modelData.ok; width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: Theme.fCaption
                                         text: modelData.dist + "  ·  " + modelData.time + "  ·  max slope " + modelData.slope + "  ·  battery " + modelData.battery + " Wh  ·  " + modelData.nodes + " nodes" }
                                     Text { visible: !modelData.ok; text: modelData.message; width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: Theme.fCaption } } } }

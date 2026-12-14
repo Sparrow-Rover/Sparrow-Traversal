@@ -38,6 +38,7 @@ struct PlanOutput {
   int decimation = 1;
   std::vector<int> order;  // waypoint visiting order chosen by the optimiser (empty = as given)
   double orderMs = 0;
+  double orderBestS = -1, orderPlacedS = -1;  // estimated tour time (sum of single-leg plan times) in the chosen / as-placed order; -1 = unknown
 };
 
 struct RouteView {
@@ -69,6 +70,7 @@ class Backend : public QObject {
   Q_PROPERTY(QString orderMode READ orderMode WRITE setOrderMode NOTIFY settingsChanged)
   Q_PROPERTY(bool autoPlan READ autoPlan WRITE setAutoPlan NOTIFY settingsChanged)
   Q_PROPERTY(double nodeLimitM READ nodeLimitM WRITE setNodeLimitM NOTIFY settingsChanged)
+  Q_PROPERTY(QVariantMap orderInfo READ orderInfo NOTIFY routeChanged)
   Q_PROPERTY(bool contours READ contours WRITE setContours NOTIFY settingsChanged)
   Q_PROPERTY(bool hasImage READ hasImage NOTIFY terrainChanged)
   Q_PROPERTY(int mapStyle READ mapStyle WRITE setMapStyle NOTIFY settingsChanged)
@@ -118,6 +120,7 @@ class Backend : public QObject {
   QString orderMode() const { return orderMode_; }
   void setOrderMode(const QString& m);
   void setPlanWindowCells(long long n) { windowCells_ = n; }  // planner window cap in cells (TBD placeholder; tests lower it)
+  QVariantMap orderInfo() const;
   double nodeLimitM() const { return nodeLimitM_; }
   void setNodeLimitM(double v) { v = std::max(0.0, v); if (v == nodeLimitM_) return; nodeLimitM_ = v; emit settingsChanged(); changed(); }
   bool contours() const { return contours_; }
@@ -239,7 +242,10 @@ class Backend : public QObject {
   QString planState_ = "idle", planKind_ = "idle";
   int mapStyle_ = 0;
   long long windowCells_ = 4096LL * 4096LL;
-  double nodeLimitM_ = 0.0;  // millions of search labels; 0 = automatic (half of RAM)
+  double nodeLimitM_ = 0.0;
+  QVector<int> placed_;       // for each waypoint, the number it had when the user placed it (1-based)
+  int placedCounter_ = 0;
+  double orderBestS_ = -1, orderPlacedS_ = -1;  // millions of search labels; 0 = automatic (half of RAM)
   bool contours_ = false;
   QString orderMode_ = "given";
   QTimer* debounce_;

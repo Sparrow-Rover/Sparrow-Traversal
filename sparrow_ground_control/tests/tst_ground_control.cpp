@@ -365,6 +365,27 @@ class GroundControlTests : public QObject {
     const QImage contourImg = b.terrain().render(v, 200, 200, 0, 0, true);
     QVERIFY(contourImg != withImg);                 // contour lines were drawn
   }
+  void fastestOrderIsExplainedInTheUi() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    b.setRover(50, 50);
+    b.addWaypoint(500, 500); b.addWaypoint(100, 100); b.addWaypoint(300, 300);  // placed #1 far, #2 near, #3 middle
+    QVERIFY(!b.orderInfo().value("visible").toBool());  // "As placed": nothing to explain
+    b.setOrderMode("fastest");
+    b.planNow();
+    QTRY_VERIFY_WITH_TIMEOUT(b.hasRoute() && b.route().ok, 30000);
+    const QVariantMap oi = b.orderInfo();
+    QVERIFY(oi.value("visible").toBool());
+    QVERIFY(oi.value("moved").toBool());
+    QCOMPARE(oi.value("sequence").toString().replace(QString::fromUtf8("  \u2192  "), ","), QString("Visit order: #2,#3,#1"));
+    QVERIFY2(oi.value("saving").toString().contains("faster"), qPrintable(oi.value("saving").toString()));
+    const QVariantList legs = b.legs();
+    QCOMPARE(legs.at(0).toMap().value("placedAs").toInt(), 2);  // leg 1 now goes to the point placed second
+    QCOMPARE(legs.at(2).toMap().value("placedAs").toInt(), 1);
+    b.addWaypoint(200, 400);                                    // any edit invalidates the explanation
+    QVERIFY(!b.orderInfo().value("visible").toBool());
+  }
   void csvExportHasEverySampleAndEnergyColumns() {
     QTemporaryDir d;
     Backend b; QString err;
