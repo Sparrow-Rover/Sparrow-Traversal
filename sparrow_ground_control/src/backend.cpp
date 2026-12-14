@@ -188,6 +188,7 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
   // pair of points, open path from the rover, free end. Waypoint counts above kMaxOrderWps keep the given order.
   const int nw = int(rq.waypoints.size());
   constexpr int kMaxOrderWps = 9;  // TBD placeholder: 9 waypoints = 81 pair plans
+  const RouteRequest placedRq = rq;  // the order as placed, kept for the comparison plan
   if (q["order"].toString() == "optimize" && nw >= 2 && nw <= kMaxOrderWps) {
     const auto tOrder = std::chrono::steady_clock::now();
     std::vector<Vec2> P{rq.start};
@@ -250,15 +251,19 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
       std::vector<Vec2> nwp;
       for (int idx : ord) nwp.push_back(rq.waypoints[std::size_t(idx)]);
       rq.waypoints = nwp; out.order = ord;
-      out.orderBestS = best;
-      double placed = C[0][1];  // estimated time if the points were visited as placed (same pair costs, no battery carry)
-      for (int k = 1; k < nw && placed < INF; ++k) placed += C[std::size_t(k)][std::size_t(k + 1)];
-      out.orderPlacedS = placed < INF ? placed : -1;
     }
     out.orderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tOrder).count();
   }
   const RouteResult R = rp.plan(rq);
   out.json = QByteArray::fromStdString(toJson(R, rq.mode, rq.sunlight_only));
+  {  // comparison: the same route in the order the user placed the points (only when the optimiser actually changed it)
+    bool changedOrder = false;
+    for (std::size_t i = 0; i < out.order.size(); ++i) changedOrder = changedOrder || out.order[i] != int(i);
+    if (changedOrder) {
+      RouteRequest ar = placedRq; ar.record_trace = false;
+      out.altJson = QByteArray::fromStdString(toJson(rp.plan(ar), ar.mode, ar.sunlight_only));
+    } else out.order.clear();  // already in the fastest order: nothing to show
+  }
   if (recordTrace)
     for (const RouteLeg& L : R.legs) {
       TraceLeg tl;
@@ -304,15 +309,12 @@ Backend::Backend(QObject* parent)
       setPlanState("error", "bad"); emit toast("Plan failed: " + err, true);
       return;
     }
-    if (!out.order.empty()) {  // adopt the optimiser's order so marker numbers match the legs
-      QVector<QPointF> nw;
-      bool moved = false;
-      for (std::size_t i = 0; i < out.order.size(); ++i) { nw.push_back(wps_[out.order[i]]); moved = moved || out.order[i] != int(i); }
-      QVector<int> np;
-      for (std::size_t i = 0; i < out.order.size() && placed_.size() == wps_.size(); ++i) np.push_back(placed_[out.order[i]]);
-      if (np.size() == nw.size()) placed_ = np;
-      orderBestS_ = out.orderBestS; orderPlacedS_ = out.orderPlacedS;
-      if (nw.size() == wps_.size()) { wps_ = nw; if (moved) emit toast(QString("Reordered the waypoints for the fastest route (%1 ms).").arg(out.orderMs, 0, 'f', 0), false); }
+    // Waypoint numbers never change. The optimiser only decides which waypoint each leg goes to.
+    visitOrder_.clear(); altRoute_ = RouteView(); orderApplied_ = false;
+    if (!out.order.empty() && out.order.size() == std::size_t(wps_.size())) {
+      for (int w : out.order) visitOrder_.push_back(w);
+      orderApplied_ = true;
+      if (!out.altJson.isEmpty()) { QString e2; altRoute_ = parseRoute(QJsonDocument::fromJson(out.altJson).object(), &e2); }
     }
     applyResult(rv);
     setPlanState(rv.ok ? QString("planned in %1 ms").arg(rv.planMs, 0, 'f', 0) : QString("REJECTED"), rv.ok ? "ok" : "bad");
@@ -391,7 +393,7 @@ void Backend::setShowSteep(bool v) { showSteep_ = v; emit settingsChanged(); emi
 void Backend::setTool(const QString& t) { if (t == tool_) return; tool_ = t; emit toolChanged(); }
 
 void Backend::changed() {
-  orderBestS_ = orderPlacedS_ = -1;  // a fresh edit invalidates the last order comparison
+  orderApplied_ = false;  // a fresh edit invalidates the last order comparison
   emit waypointsChanged(); emit viewNeedsRedraw();
   if (!autoPlan_) { setPlanState("changed - press Plan now", "warn"); return; }
   if (watcher_->isRunning()) pending_ = true;
@@ -401,15 +403,15 @@ void Backend::changed() {
 void Backend::addWaypoint(double x, double y) {
   if (!terrain_->contains(x, y)) { emit toast("That point is outside the map.", true); return; }
   if (!terrain_->hasData(x, y)) { emit toast("No elevation data there (blank area of the map). Pick a point on the terrain.", true); return; }
-  wps_.push_back({x, y}); placed_.push_back(++placedCounter_); changed();
+  wps_.push_back({x, y}); changed();
 }
 void Backend::moveWaypoint(int i, double x, double y) {
   if (i < 0 || i >= wps_.size() || !terrain_->hasData(x, y)) return;
   wps_[i] = {x, y}; emit waypointsChanged(); emit viewNeedsRedraw();
 }
 void Backend::commitMove() { changed(); }
-void Backend::removeWaypoint(int i) { if (i < 0 || i >= wps_.size()) return; wps_.remove(i); if (i < placed_.size()) placed_.remove(i); orderBestS_ = orderPlacedS_ = -1; changed(); }
-void Backend::clearWaypoints() { wps_.clear(); placed_.clear(); placedCounter_ = 0; orderBestS_ = orderPlacedS_ = -1; route_ = RouteView(); emit routeChanged(); changed(); }
+void Backend::removeWaypoint(int i) { if (i < 0 || i >= wps_.size()) return; wps_.remove(i); visitOrder_.clear(); altRoute_ = RouteView(); changed(); }
+void Backend::clearWaypoints() { wps_.clear(); visitOrder_.clear(); altRoute_ = RouteView(); orderApplied_ = false; route_ = RouteView(); emit routeChanged(); changed(); }
 void Backend::setRover(double x, double y) {
   if (!terrain_->contains(x, y)) { emit toast("That point is outside the map.", true); return; }
   if (!terrain_->hasData(x, y)) { emit toast("No elevation data there (blank area of the map). Pick a point on the terrain.", true); return; }
@@ -494,9 +496,9 @@ bool Backend::exportCsv(const QString& path) {
     o << "# " << i + 1 << "," << (L.ok ? "yes" : "no") << "," << QString::number(L.dist, 'f', 1) << "," << QString::number(L.time, 'f', 1) << ","
       << QString::number(L.maxSlope, 'f', 1) << "," << QString::number(L.batStart, 'f', 1) << "," << QString::number(L.batEnd, 'f', 1) << "," << L.expanded << "\n";
   }
-  o << "leg,x_m,y_m,distance_m,time_s,elevation_m,slope_deg,battery_wh,energy_used_wh,power_w\n";
+  o << "leg,to_waypoint,x_m,y_m,distance_m,time_s,elevation_m,slope_deg,battery_wh,energy_used_wh,power_w\n";
   for (const Sample& s : R.samples)
-    o << s.leg + 1 << "," << QString::number(s.x, 'f', 2) << "," << QString::number(s.y, 'f', 2) << "," << QString::number(s.d, 'f', 2) << ","
+    o << s.leg + 1 << "," << waypointOfLeg(s.leg) + 1 << "," << QString::number(s.x, 'f', 2) << "," << QString::number(s.y, 'f', 2) << "," << QString::number(s.d, 'f', 2) << ","
       << QString::number(s.t, 'f', 2) << "," << QString::number(s.z, 'f', 2) << "," << QString::number(s.slope, 'f', 2) << ","
       << QString::number(s.wh, 'f', 3) << "," << QString::number(s.used, 'f', 3) << "," << QString::number(s.pw, 'f', 1) << "\n";
   emit toast("Exported " + path, false);
@@ -535,7 +537,7 @@ bool Backend::importPlan(const QString& path) {
   QVector<QPointF> w;
   for (const QJsonValue& l : legs) { w.push_back(pt(l.toObject()["to"], &b)); if (!b) { emit toast("Import failed: malformed waypoint", true); return false; } }
   for (const QPointF& p : w) if (!terrain_->contains(p.x(), p.y())) { emit toast("Import failed: a waypoint is outside the loaded map", true); return false; }
-  rover_ = from; hasRover_ = true; wps_ = w; placed_.clear(); for (int k = 0; k < w.size(); ++k) placed_.push_back(k + 1); placedCounter_ = w.size(); mode_ = rv.mode; sunlight_ = rv.sun;
+  rover_ = from; hasRover_ = true; wps_ = w; visitOrder_.clear(); altRoute_ = RouteView(); orderApplied_ = false; mode_ = rv.mode; sunlight_ = rv.sun;
   lastJson_ = raw;
   applyResult(rv);
   playing_ = false; playTimer_->stop(); playPos_ = 0; emit playbackChanged();
@@ -558,7 +560,7 @@ QString Backend::roverText() const { return hasRover_ ? QString("%1, %2 m").arg(
 QVariantList Backend::waypoints() const {
   QVariantList l;
   for (int i = 0; i < wps_.size(); ++i)
-    l.push_back(QVariantMap{{"x", wps_[i].x()}, {"y", wps_[i].y()}, {"failed", failedLeg() == i}, {"text", QString("%1, %2 m").arg(wps_[i].x(), 0, 'f', 0).arg(wps_[i].y(), 0, 'f', 0)}});
+    l.push_back(QVariantMap{{"x", wps_[i].x()}, {"y", wps_[i].y()}, {"failed", waypointFailed(i)}, {"legIndex", legOfWaypoint(i)}, {"text", QString("%1, %2 m").arg(wps_[i].x(), 0, 'f', 0).arg(wps_[i].y(), 0, 'f', 0)}});
   return l;
 }
 
@@ -578,29 +580,34 @@ QVariantMap Backend::summary() const {
           {"planMs", QString::number(R.planMs, 'f', 0) + " ms"}, {"nearFloor", R.minWh < R.floorWh + 20},
           {"expanded", QLocale().toString(expandedTotal())}, {"cell", R.planCellM > 6.0 ? QString::number(R.planCellM, 'f', 0) + " m" : QString()}};
 }
-// "Fastest order" explanation: the order the points are visited in (by the number you placed them with) and the estimated
-// time saved against visiting them as placed. Estimate = sum of single-leg plan times, so it ignores battery carry-over.
+// "Fastest order" explanation: waypoint numbers stay as placed; this says in which order they are visited, what that route
+// costs, and what the as-placed order would have cost (both fully planned, so the comparison is real, not an estimate).
 QVariantMap Backend::orderInfo() const {
-  if (orderMode_ != "fastest" || wps_.size() < 2 || placed_.size() != wps_.size() || !route_.valid || orderBestS_ < 0) return {{"visible", false}};
-  QStringList seq;
-  bool moved = false;
-  for (int i = 0; i < placed_.size(); ++i) { seq << "#" + QString::number(placed_[i]); moved = moved || placed_[i] != i + 1; }
-  QString saving;
-  if (orderBestS_ >= 0 && orderPlacedS_ >= 0) {
-    const double d = orderPlacedS_ - orderBestS_;
-    saving = d > 1.0 ? QString("about %1 faster than the order you placed (estimate from single-leg plans)").arg(fmtTime(d))
-                     : QString("no faster order exists than the one you placed");
-  } else if (moved) {
-    saving = "the order you placed has a leg that cannot be planned, so no comparison is possible";
+  if (!orderApplied_ || !route_.valid || visitOrder_.size() != wps_.size()) return {{"visible", false}};
+  auto seq = [](const QVector<int>& o) { QStringList s; for (int w : o) s << QString::number(w + 1); return s.join("  \u2192  "); };
+  QVector<int> placed; for (int k = 0; k < wps_.size(); ++k) placed.push_back(k);
+  QVariantMap m{{"visible", true}, {"fastestSeq", seq(visitOrder_)}, {"placedSeq", seq(placed)}};
+  m["fastest"] = route_.ok ? fmtDist(route_.dist) + "  \u00b7  " + fmtTime(route_.time) : QString("cannot be fully planned");
+  const bool altOk = altRoute_.valid && altRoute_.ok;
+  m["placed"] = altOk ? fmtDist(altRoute_.dist) + "  \u00b7  " + fmtTime(altRoute_.time) : QString("cannot be fully planned");
+  if (route_.ok && altOk) {
+    const double d = altRoute_.time - route_.time;
+    m["saving"] = d > 1.0 ? "Visiting in this order saves " + fmtTime(d) + " and " + fmtDist(std::max(0.0, altRoute_.dist - route_.dist)) + " of driving."
+                          : QString("Both orders take about the same time.");
+  } else if (route_.ok) {
+    m["saving"] = "The order you placed them in cannot be fully planned (a leg is unreachable or over the battery limit); this order can.";
+  } else {
+    m["saving"] = "";
   }
-  return {{"visible", true}, {"sequence", "Visit order: " + seq.join("  \u2192  ")}, {"moved", moved}, {"saving", saving}};
+  m["hasAlt"] = altOk;
+  return m;
 }
 
 QVariantList Backend::legs() const {
   QVariantList l;
   for (int i = 0; i < route_.legs.size(); ++i) {
     const LegView& L = route_.legs[i];
-    l.push_back(QVariantMap{{"index", i + 1}, {"placedAs", i < placed_.size() ? placed_[i] : i + 1}, {"ok", L.ok}, {"dist", L.ok ? fmtDist(L.dist) : QString()}, {"time", L.ok ? fmtTime(L.time) : QString()},
+    l.push_back(QVariantMap{{"index", i + 1}, {"target", waypointOfLeg(i) + 1}, {"ok", L.ok}, {"dist", L.ok ? fmtDist(L.dist) : QString()}, {"time", L.ok ? fmtTime(L.time) : QString()},
                             {"slope", L.ok ? QString::number(L.maxSlope, 'f', 1) + QString::fromUtf8("°") : QString()},
                             {"battery", L.ok ? QString("%1 > %2").arg(L.batStart, 0, 'f', 0).arg(L.batEnd, 0, 'f', 0) : QString()},
                             {"plan", QString::number(L.planMs, 'f', 0) + " ms"}, {"nodes", QLocale().toString(L.expanded)}, {"reject", L.reject}, {"message", L.reject == "search_limit" ? L.message + ". The search ran out of its memory cap before finding an answer, which is not the same as unreachable. Try switching off Sunlight only, adding a waypoint partway to shorten the leg, or using Fastest." : L.message}});

@@ -365,24 +365,32 @@ class GroundControlTests : public QObject {
     const QImage contourImg = b.terrain().render(v, 200, 200, 0, 0, true);
     QVERIFY(contourImg != withImg);                 // contour lines were drawn
   }
-  void fastestOrderIsExplainedInTheUi() {
+  void fastestOrderKeepsWaypointNumbersAndShowsTheOtherRoute() {
     QTemporaryDir d;
     Backend b; QString err;
     QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
     b.setRover(50, 50);
-    b.addWaypoint(500, 500); b.addWaypoint(100, 100); b.addWaypoint(300, 300);  // placed #1 far, #2 near, #3 middle
+    b.addWaypoint(500, 500); b.addWaypoint(100, 100); b.addWaypoint(300, 300);  // #1 far, #2 near, #3 middle
     QVERIFY(!b.orderInfo().value("visible").toBool());  // "As placed": nothing to explain
     b.setOrderMode("fastest");
     b.planNow();
-    QTRY_VERIFY_WITH_TIMEOUT(b.hasRoute() && b.route().ok, 30000);
+    QTRY_VERIFY_WITH_TIMEOUT(b.hasRoute() && b.route().ok, 60000);
+    // numbers did NOT move: waypoint 1 is still the one placed first
+    QCOMPARE(b.wps()[0], QPointF(500, 500)); QCOMPARE(b.wps()[1], QPointF(100, 100)); QCOMPARE(b.wps()[2], QPointF(300, 300));
     const QVariantMap oi = b.orderInfo();
     QVERIFY(oi.value("visible").toBool());
-    QVERIFY(oi.value("moved").toBool());
-    QCOMPARE(oi.value("sequence").toString().replace(QString::fromUtf8("  \u2192  "), ","), QString("Visit order: #2,#3,#1"));
-    QVERIFY2(oi.value("saving").toString().contains("faster"), qPrintable(oi.value("saving").toString()));
+    QCOMPARE(oi.value("fastestSeq").toString().replace(QString::fromUtf8("  \u2192  "), ","), QString("2,3,1"));
+    QCOMPARE(oi.value("placedSeq").toString().replace(QString::fromUtf8("  \u2192  "), ","), QString("1,2,3"));
+    QVERIFY(oi.value("hasAlt").toBool());
+    QVERIFY2(oi.value("saving").toString().contains("saves"), qPrintable(oi.value("saving").toString()));
+    QVERIFY(b.altRoute().valid && b.altRoute().ok);
+    QVERIFY(b.altRoute().time > b.route().time);  // the as-placed route really is slower
     const QVariantList legs = b.legs();
-    QCOMPARE(legs.at(0).toMap().value("placedAs").toInt(), 2);  // leg 1 now goes to the point placed second
-    QCOMPARE(legs.at(2).toMap().value("placedAs").toInt(), 1);
+    QCOMPARE(legs.at(0).toMap().value("target").toInt(), 2);
+    QCOMPARE(legs.at(1).toMap().value("target").toInt(), 3);
+    QCOMPARE(legs.at(2).toMap().value("target").toInt(), 1);
+    // each waypoint maps to the leg that arrives at it
+    QCOMPARE(b.legOfWaypoint(0), 2); QCOMPARE(b.legOfWaypoint(1), 0); QCOMPARE(b.legOfWaypoint(2), 1);
     b.addWaypoint(200, 400);                                    // any edit invalidates the explanation
     QVERIFY(!b.orderInfo().value("visible").toBool());
   }
@@ -402,7 +410,7 @@ class GroundControlTests : public QObject {
     QFile f(path); QVERIFY(f.open(QIODevice::ReadOnly));
     const QList<QByteArray> lines = f.readAll().split('\n');
     int dataRows = 0; bool header = false;
-    for (const QByteArray& l : lines) { if (l.startsWith("leg,x_m")) header = true; else if (header && !l.isEmpty()) ++dataRows; }
+    for (const QByteArray& l : lines) { if (l.startsWith("leg,to_waypoint,x_m")) header = true; else if (header && !l.isEmpty()) ++dataRows; }
     QVERIFY(header); QCOMPARE(dataRows, int(S.size()));
   }
   void autoPlanRunsOnWorkerAndDeliversResult() {

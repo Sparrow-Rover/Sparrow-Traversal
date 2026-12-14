@@ -106,6 +106,16 @@ void MapViewItem::paint(QPainter* p) {
   drawSearch(p);
   // route
   const RouteView& R = b_->route();
+  if (b_->showAlt() && b_->altRoute().valid && b_->activeLeg() < 0 && !b_->playing())  // the as-placed route, dashed grey, under the fastest one
+    for (const LegView& L : b_->altRoute().legs) {
+      if (L.path.size() < 2 || !L.ok) continue;
+      QPolygonF poly;
+      for (const QPointF& q : L.path) poly << w2s(q.x(), q.y(), v_);
+      p->setBrush(Qt::NoBrush);
+      p->setPen(QPen(QColor(0, 0, 0, 120), 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->drawPolyline(poly);
+      QPen dash(QColor("#c4ced8"), 2.5, Qt::CustomDashLine, Qt::FlatCap, Qt::RoundJoin); dash.setDashPattern({3.0, 2.5});
+      p->setPen(dash); p->drawPolyline(poly);
+    }
   if (R.valid)
     for (int i = 0; i < R.legs.size(); ++i) {
       const LegView& L = R.legs[i];
@@ -120,7 +130,7 @@ void MapViewItem::paint(QPainter* p) {
   const auto& wps = b_->wps();
   for (int i = 0; i < wps.size(); ++i) {
     const QPointF s = w2s(wps[i].x(), wps[i].y(), v_);
-    p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(b_->failedLeg() == i ? QColor("#e5534b") : QColor("#ffffff"));
+    p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(b_->waypointFailed(i) ? QColor("#e5534b") : QColor("#ffffff"));
     p->drawEllipse(s, 11, 11);
     p->setPen(QColor("#10151b")); p->drawText(QRectF(s.x() - 11, s.y() - 11, 22, 22), Qt::AlignCenter, QString::number(i + 1));
   }
