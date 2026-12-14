@@ -9,3 +9,7 @@ __pycache__/
 build-gc/
 build-*/
 .vscode/
+
+# local screenshots and the project hand-off zip (not versioned)
+screenshots/
+Sparrow-*.zip
