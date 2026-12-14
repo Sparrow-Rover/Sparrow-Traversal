@@ -14,7 +14,7 @@ set(SPARROW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SPARROW_BUILD_BENCH OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../sparrow_traverse_core ${CMAKE_CURRENT_BINARY_DIR}/core EXCLUDE_FROM_ALL)
 
-qt_add_library(gc_lib STATIC src/terrain_source.cpp src/backend.cpp)
+qt_add_library(gc_lib STATIC src/terrain_source.cpp src/backend.cpp src/report_pdf.cpp)
 target_include_directories(gc_lib PUBLIC src)
 target_link_libraries(gc_lib PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent sparrow_traverse_core)
 target_compile_options(gc_lib PRIVATE -Wall -Wextra -Wno-sign-conversion)

@@ -58,7 +58,7 @@ Without the `.spgrid` the app only has the 640 m demo map, which looks blocky be
 1. **Rover** tool: click the map to place the rover (green triangle). **Waypoints** tool: click destinations.
 2. Choose **Fastest** or **Safest**, and the **Visiting order** (*As placed* or *Fastest order*, which reorders the points).
 3. Press **Plan route**. Nothing plans while you place points. Watch the search replay, then the route and its charts appear.
-4. **Export** writes the full route as `.json` or a spreadsheet-friendly `.csv`.
+4. **Export** writes a readable **PDF report** (verdict, map, leg table, charts, caveats), a spreadsheet-friendly `.csv`, or the full route as `.json`.
 5. The **STOP REQUEST** button is only a request. Real stop and safing live on the rover's Teensy and hardware E-stop. In
    standalone mode it reports "NOT SENT".
 

@@ -30,6 +30,8 @@ int main(int argc, char** argv) {
   cli.addOption(imageOpt);
   QCommandLineOption ordOpt("fastest-order", "plan with the Fastest visiting order");
   cli.addOption(ordOpt);
+  QCommandLineOption repOpt("report", "with --screenshot: also write the PDF report here", "file");
+  cli.addOption(repOpt);
   QCommandLineOption contOpt("contours", "draw contour lines");
   cli.addOption(contOpt);
   cli.addOption(gridOpt); cli.addOption(shotOpt); cli.addOption(frameOpt); cli.addOption(zoomOpt); cli.addOption(offsOpt);
@@ -95,6 +97,7 @@ int main(int argc, char** argv) {
         poll->stop();
         auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
         if (!win) { qCritical("no window"); QCoreApplication::exit(4); return; }
+        if (cli.isSet(repOpt) && !backend.exportPlan(cli.value(repOpt))) { qCritical("report failed"); QCoreApplication::exit(7); return; }
         const QImage img = win->grabWindow();
         if (img.isNull() || !img.save(out)) { qCritical("could not save %s", qPrintable(out)); QCoreApplication::exit(5); return; }
         qInfo("saved %s (%dx%d)  route ok=%d  expanded=%s", qPrintable(out), img.width(), img.height(), backend.route().ok, qPrintable(backend.summary().value("expanded").toString()));

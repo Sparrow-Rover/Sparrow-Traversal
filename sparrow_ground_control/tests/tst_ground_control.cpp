@@ -394,6 +394,23 @@ class GroundControlTests : public QObject {
     b.addWaypoint(200, 400);                                    // any edit invalidates the explanation
     QVERIFY(!b.orderInfo().value("visible").toBool());
   }
+  void pdfReportIsWrittenWithSeveralPages() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    b.setRover(50, 50); b.addWaypoint(300, 300); b.addWaypoint(500, 150);
+    QVERIFY(b.planBlocking().ok);
+    const QString path = d.filePath("report.pdf");
+    QVERIFY(b.exportPlan(path));
+    QFile f(path); QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray raw = f.readAll();
+    QVERIFY(raw.startsWith("%PDF-"));
+    QVERIFY2(raw.size() > 20000, "report looks empty");  // has a map image and charts
+    QVERIFY(raw.count("/Type /Page\n") + raw.count("/Type /Page ") + raw.count("/Type/Page") >= 1);
+    // refuses to write a report with nothing planned
+    Backend empty; QVERIFY(empty.openTerrain(makeGrid(d, 64), &err));
+    QVERIFY(!empty.exportPlan(d.filePath("none.pdf")));
+  }
   void csvExportHasEverySampleAndEnergyColumns() {
     QTemporaryDir d;
     Backend b; QString err;

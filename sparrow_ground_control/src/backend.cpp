@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "report_pdf.h"
 #include <chrono>
 #include <thread>
 #include <atomic>
@@ -506,6 +507,12 @@ bool Backend::exportCsv(const QString& path) {
 }
 
 bool Backend::exportPlan(const QString& path) {
+  if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
+    QString e;
+    if (!writeReportPdf(path, *this, &e)) { emit toast("PDF export failed: " + e, true); return false; }
+    emit toast("Exported " + path, false);
+    return true;
+  }
   if (path.endsWith(".csv", Qt::CaseInsensitive)) return exportCsv(path);
   if (!route_.valid) { emit toast("Nothing to export yet.", true); return false; }
   bool ok; QString err;

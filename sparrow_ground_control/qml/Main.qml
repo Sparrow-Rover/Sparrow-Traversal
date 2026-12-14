@@ -282,7 +282,7 @@ ApplicationWindow {
     Connections { target: app
         function onToast(msg, bad) { tt.text = msg; toastBox.bad = bad; toastBox.visible = true; toastTimer.interval = bad ? 8000 : 3500; toastTimer.restart() } }
 
-    FileDialog { id: exportDlg; title: "Export plan"; fileMode: FileDialog.SaveFile; nameFilters: ["Route JSON, full data (*.json)", "Samples CSV, spreadsheet (*.csv)"]; defaultSuffix: "json"
+    FileDialog { id: exportDlg; title: "Export plan"; fileMode: FileDialog.SaveFile; nameFilters: ["Readable report (*.pdf)", "Samples CSV, spreadsheet (*.csv)", "Route JSON, full data (*.json)"]; defaultSuffix: "pdf"
         onAccepted: app.exportPlan(selectedFile.toString().replace("file://", "")) }
     FileDialog { id: importDlg; title: "Import plan"; fileMode: FileDialog.OpenFile; nameFilters: ["Route JSON (*.json)"]
         onAccepted: app.importPlan(selectedFile.toString().replace("file://", "")) }
