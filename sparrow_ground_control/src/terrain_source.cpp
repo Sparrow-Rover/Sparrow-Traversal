@@ -37,6 +37,26 @@ bool TerrainSource::open(const QString& path, QString* err) {
   return true;
 }
 
+bool TerrainSource::openImage(const QString& path, QString* err) {
+  auto fail = [&](const QString& m) { if (err) *err = m; return false; };
+  if (!z_) return fail("open the elevation grid first");
+  auto f = std::make_unique<QFile>(path);
+  if (!f->open(QIODevice::ReadOnly)) return fail("cannot open " + path + ": " + f->errorString());
+  char hdr[kHeader];
+  if (f->read(hdr, kHeader) != kHeader || std::memcmp(hdr, "SPIMG001", 8) != 0) return fail("not an SPIMG001 image file");
+  qint32 w, h; double cell, ox, oy;
+  std::memcpy(&w, hdr + 8, 4); std::memcpy(&h, hdr + 12, 4);
+  std::memcpy(&cell, hdr + 16, 8); std::memcpy(&ox, hdr + 24, 8); std::memcpy(&oy, hdr + 32, 8);
+  if (w != w_ || h != h_ || std::fabs(cell - cell_) > 1e-9 || std::fabs(ox - ox_) > 1e-6 || std::fabs(oy - oy_) > 1e-6)
+    return fail("image does not match the elevation grid (size, cell or origin differ)");
+  if (f->size() != kHeader + qint64(w) * h) return fail("image file size does not match its header");
+  uchar* m = f->map(kHeader, qint64(w) * h);
+  if (!m) return fail("could not memory-map the image: " + f->errorString());
+  imgFile_ = std::move(f);
+  g_ = m;
+  return true;
+}
+
 bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, const std::atomic<bool>* cancel) {
   if (!z_) return false;
   levels_.clear();
@@ -78,6 +98,27 @@ bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, 
     const Level& p = levels_.back();
     if (!boxLevel(p.z.data(), p.w, p.h, p.f, 2, next, false)) return false;
     levels_.push_back(std::move(next));
+  }
+  if (g_) {  // image pyramid, same level sizes as the elevation pyramid; 0 = no data and is left out of the mean
+    for (std::size_t li = 0; li < levels_.size(); ++li) {
+      Level& L = levels_[li];
+      const std::uint8_t* src = li == 0 ? g_ : levels_[li - 1].g.data();
+      const int sw = li == 0 ? w_ : levels_[li - 1].w, sh = li == 0 ? h_ : levels_[li - 1].h;
+      const int tf = li == 0 ? L.f : 2;
+      L.g.assign(std::size_t(L.w) * std::size_t(L.h), 0);
+      for (int y = 0; y < L.h; ++y) {
+        if (cancel && cancel->load()) return false;
+        for (int x = 0; x < L.w; ++x) {
+          unsigned sum = 0, n = 0;
+          for (int dy = 0; dy < tf && y * tf + dy < sh; ++dy)
+            for (int dx = 0; dx < tf && x * tf + dx < sw; ++dx) {
+              const unsigned v = src[std::size_t(y * tf + dy) * std::size_t(sw) + std::size_t(x * tf + dx)];
+              if (v) { sum += v; ++n; }
+            }
+          L.g[std::size_t(y) * std::size_t(L.w) + std::size_t(x)] = n ? std::uint8_t((sum + n / 2) / n) : 0;
+        }
+      }
+    }
   }
   if (progress) progress(1.0);
   ready_ = true;
@@ -139,7 +180,7 @@ QRgb ramp(double t) {
 }
 }  // namespace
 
-QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg, int style) const {
+QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg, int style, bool contours) const {
   QImage img(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
   img.fill(Qt::transparent);
   if (!z_ || pxW <= 0 || pxH <= 0) return img;
@@ -160,11 +201,22 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
   double Lx, Ly, Lz, Fx, Fy, Fz;
   lightVec(315.0, 24.0, Lx, Ly, Lz);
   lightVec(120.0, 55.0, Fx, Fy, Fz);
-  const double zrange = std::max(1e-6, zmax_ - zmin_);
-  // Elevation colours stretch over the 2nd-98th percentile of what is on screen (auto-contrast), so local relief shows
-  // instead of saturating against the 7 km range of the whole map.
+  // Co-registered shaded-relief image at the same pyramid level, if one was opened and its pyramid is built.
+  const std::uint8_t* gp = nullptr;
+  if (g_) gp = best < 0 ? g_ : (levels_[std::size_t(best)].g.empty() ? nullptr : levels_[std::size_t(best)].g.data());
+  auto gbil = [&](double fx, double fy) {  // bilinear 0..255; 0 = no image data here
+    fx = std::min(std::max(fx, 0.0), double(r.w - 1)); fy = std::min(std::max(fy, 0.0), double(r.h - 1));
+    const int ix = int(fx), iy = int(fy), jx = std::min(ix + 1, r.w - 1), jy = std::min(iy + 1, r.h - 1);
+    const double ax = fx - ix, ay = fy - iy;
+    auto at = [&](int x, int y) { return double(gp[std::size_t(y) * std::size_t(r.w) + std::size_t(x)]); };
+    const double v00 = at(ix, iy), v10 = at(jx, iy), v01 = at(ix, jy), v11 = at(jx, jy);
+    if (v00 == 0 || v10 == 0 || v01 == 0 || v11 == 0) return 0.0;
+    return (v00 * (1 - ax) + v10 * ax) * (1 - ay) + (v01 * (1 - ax) + v11 * ax) * ay;
+  };
+  // Elevation colours/contours stretch over the 2nd-98th percentile of what is on screen (auto-contrast), so local
+  // relief shows instead of saturating against the 7 km range of the whole map.
   double cLo = zmin_, cHi = zmax_;
-  if (style == 1) {
+  {
     std::vector<double> sm;
     for (int iy = 0; iy < 40; ++iy)
       for (int ix = 0; ix < 40; ++ix) {
@@ -179,6 +231,15 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       if (cHi - cLo < 5.0) cHi = cLo + 5.0;
     }
   }
+  // contour interval: a "nice" step giving roughly 8 lines across the visible elevation range; every 5th is an index line
+  double cInt = 0;
+  if (contours) {
+    const double raw = (cHi - cLo) / 8.0;
+    const double mag = std::pow(10.0, std::floor(std::log10(std::max(raw, 1e-3))));
+    const double m = raw / mag;
+    cInt = (m < 1.5 ? 1.0 : m < 3.5 ? 2.0 : m < 7.5 ? 5.0 : 10.0) * mag;
+  }
+  const double pxStep = 1.0 / v.s / cell_ / r.f;  // one screen pixel, in cells of this level
   const double steepTan = steepDeg > 0 ? std::tan(steepDeg * M_PI / 180.0) : 1e300;
   const double x0 = ox_ - cell_ / 2, x1 = ox_ + (w_ - 0.5) * cell_, y0 = oy_ - cell_ / 2, y1 = oy_ + (h_ - 0.5) * cell_;
   for (int py = 0; py < pxH; ++py) {
@@ -194,28 +255,43 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       double gx = (bil(r, fx + 0.5, fy) - bil(r, fx - 0.5, fy)) / lc, gy = (bil(r, fx, fy + 0.5) - bil(r, fx, fy - 0.5)) / lc;
       if (!std::isfinite(gx) || !std::isfinite(gy)) gx = gy = 0.0;  // edge of the data: flat shading
       const double nl = std::sqrt(gx * gx + gy * gy + 1.0);
-      const double key = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
-      const double fill = std::max(0.0, (-gx * Fx - gy * Fy + Fz) / nl);
-      const double lap = (bil(r, fx + 1, fy) + bil(r, fx - 1, fy) + bil(r, fx, fy + 1) + bil(r, fx, fy - 1) - 4.0 * z) / lc;
-      const double ao = std::isfinite(lap) ? 1.0 - std::min(0.35, std::max(-0.15, 3.0 * lap)) : 1.0;  // concave = darker
-      const double t = std::min(1.0, std::max(0.0, (z - zmin_) / zrange));
-      // deterministic grain from the world position: stable while panning at a given zoom, no frame-to-frame shimmer
-      std::uint32_t hsh = std::uint32_t(px * 73856093) ^ std::uint32_t(py * 19349663);
-      hsh = (hsh ^ (hsh >> 13)) * 1274126177u;
-      const double grain = 1.0 + (double((hsh >> 8) & 255) / 255.0 - 0.5) * 0.03;
-      double lum = (0.10 + 0.78 * key + 0.16 * fill) * ao * grain;
-      lum = std::pow(std::min(1.0, std::max(0.0, lum)), 0.85);
-      const double tone = 0.92 + 0.16 * t;  // higher ground slightly brighter (older, less space-weathered)
+      double lum;
+      const double gv = (gp && style == 0) ? gbil(fx, fy) : 0.0;
+      if (gv > 0) {  // NASA shaded relief: stretch 90..240 to 0.08..1 for a crisper, brighter image
+        lum = std::min(1.0, std::max(0.0, (gv - 90.0) / 150.0)) * 0.92 + 0.08;
+      } else {
+        const double key = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
+        const double fill = std::max(0.0, (-gx * Fx - gy * Fy + Fz) / nl);
+        const double lap = (bil(r, fx + 1, fy) + bil(r, fx - 1, fy) + bil(r, fx, fy + 1) + bil(r, fx, fy - 1) - 4.0 * z) / lc;
+        const double ao = std::isfinite(lap) ? 1.0 - std::min(0.35, std::max(-0.15, 3.0 * lap)) : 1.0;  // concave = darker
+        lum = std::pow(std::min(1.0, std::max(0.0, (0.10 + 0.78 * key + 0.16 * fill) * ao)), 0.85);
+      }
+      double rr, gg, bb;
       if (style == 1 || style == 2) {  // colour map modulated by the relief shading so craters stay readable
         const double u = style == 1 ? (z - cLo) / (cHi - cLo) : std::atan(std::hypot(gx, gy)) * 180.0 / M_PI / 30.0;
         const QRgb c = ramp(u);
         const double m = 0.45 + 0.85 * lum;
-        line[px] = qRgb(int(std::min(255.0, qRed(c) * m)), int(std::min(255.0, qGreen(c) * m)), int(std::min(255.0, qBlue(c) * m)));
-        continue;
+        rr = qRed(c) * m; gg = qGreen(c) * m; bb = qBlue(c) * m;
+      } else {
+        // clean light relief: cool grey-white, with a soft elevation tint (blue-grey low -> sand high) so a hill and a
+        // hollow read differently even where the shading is ambiguous
+        const double u = std::min(1.0, std::max(0.0, (z - cLo) / (cHi - cLo)));
+        const double tr = 96 + 130 * u, tg = 124 + 82 * u, tb = 162 + 8 * u;
+        const double k = 0.30;
+        rr = (236 * (1 - k) + tr * k) * lum; gg = (237 * (1 - k) + tg * k) * lum; bb = (240 * (1 - k) + tb * k) * lum;
+        if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.80 + 229 * 0.20; gg = gg * 0.80 + 72 * 0.20; bb = bb * 0.80 + 77 * 0.20; }
       }
-      double rr = 255 * lum * 0.80 * tone * 1.04, gg = 255 * lum * 0.80 * tone * 1.00, bb = 255 * lum * 0.80 * tone * 0.93;
-      if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.80 + 229 * 0.20; gg = gg * 0.80 + 72 * 0.20; bb = bb * 0.80 + 77 * 0.20; }
-      line[px] = qRgb(int(std::min(255.0, rr)), int(std::min(255.0, gg)), int(std::min(255.0, bb)));
+      if (cInt > 0) {
+        const double zr = bil(r, fx + pxStep, fy), zu = bil(r, fx, fy + pxStep);
+        const double k0 = std::floor(z / cInt), k1 = std::floor(zr / cInt), k2 = std::floor(zu / cInt);
+        if (std::isfinite(zr) && std::isfinite(zu) && (k0 != k1 || k0 != k2)) {
+          const double kk = std::max(k0, std::max(k1, k2));
+          const bool index = std::fmod(std::fabs(kk), 5.0) == 0.0;
+          const double a = index ? 0.60 : 0.30;
+          rr = rr * (1 - a) + 24 * a; gg = gg * (1 - a) + 34 * a; bb = bb * (1 - a) + 52 * a;
+        }
+      }
+      line[px] = qRgb(int(std::min(255.0, std::max(0.0, rr))), int(std::min(255.0, std::max(0.0, gg))), int(std::min(255.0, std::max(0.0, bb))));
     }
   }
   return img;

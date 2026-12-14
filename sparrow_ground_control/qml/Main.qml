@@ -102,6 +102,7 @@ ApplicationWindow {
                         Card { title: "Display"
                             Text { text: "Map layer"; color: Theme.textDim; font.pixelSize: Theme.fCaption }
                             Seg { model: [{ value: "0", label: "Relief" }, { value: "1", label: "Elevation" }, { value: "2", label: "Slope" }]; current: String(app.mapStyle); onPicked: (v) => app.mapStyle = Number(v) }
+                            Toggle { label: "Contour lines"; hint: "Height lines: tell hills from hollows"; checked: app.contours; onToggled: (v) => app.contours = v }
                             Toggle { label: "Shade steep terrain"; hint: "Red where slope exceeds the climb limit"; checked: app.showSteep; onToggled: (v) => app.showSteep = v }
                             Toggle { label: "Re-plan after every edit"; checked: app.autoPlan; onToggled: (v) => app.autoPlan = v }
                         }

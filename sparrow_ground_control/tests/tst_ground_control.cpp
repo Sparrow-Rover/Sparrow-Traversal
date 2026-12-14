@@ -342,6 +342,28 @@ class GroundControlTests : public QObject {
     QVERIFY(opt.ok);
     QVERIFY(opt.time < given.time);
   }
+  void shadedReliefImageIsValidatedAndUsed() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 64, 5.0, false), &err), qPrintable(err));
+    auto writeImg = [&](const QString& name, qint32 w, qint32 h, double cell, quint8 fillv) {
+      QFile f(d.filePath(name)); QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("SPIMG001", 8); f.write(reinterpret_cast<const char*>(&w), 4); f.write(reinterpret_cast<const char*>(&h), 4);
+      const double o = 0.0; f.write(reinterpret_cast<const char*>(&cell), 8); f.write(reinterpret_cast<const char*>(&o), 8); f.write(reinterpret_cast<const char*>(&o), 8);
+      f.write(QByteArray(int(w) * int(h), char(fillv)));
+    };
+    writeImg("bad.spimg", 32, 32, 5.0, 150);   // wrong size: must be refused, not drawn misaligned
+    QVERIFY(!b.openImage(d.filePath("bad.spimg"), &err)); QVERIFY(err.contains("match"));
+    writeImg("ok.spimg", 64, 64, 5.0, 240);    // bright flat image
+    QVERIFY2(b.openImage(d.filePath("ok.spimg"), &err), qPrintable(err));
+    QVERIFY(b.hasImage());
+    b.terrain().buildOverviews();
+    const MapView v = b.terrain().fit(200, 200);
+    const QImage withImg = b.terrain().render(v, 200, 200, 0, 0, false);
+    QVERIFY(qGray(withImg.pixel(100, 100)) > 150);  // takes its brightness from the image
+    const QImage contourImg = b.terrain().render(v, 200, 200, 0, 0, true);
+    QVERIFY(contourImg != withImg);                 // contour lines were drawn
+  }
   void csvExportHasEverySampleAndEnergyColumns() {
     QTemporaryDir d;
     Backend b; QString err;

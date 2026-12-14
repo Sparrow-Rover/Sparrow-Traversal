@@ -59,3 +59,7 @@ TBD placeholder to be set from Orin measurements). A route too large for the win
 - **Map layers** (Display card): Relief (hillshade), Elevation (colour, auto-contrast over the 2nd-98th percentile of the view) and Slope (0-30 deg colour). The "Average Sun visibility" map is a different LOLA product that is not in `geotiffs/`; it is not derivable from `ldem` alone.
 - **Charts:** elevation, battery used (cumulative Wh), power draw (W), projected battery. All battery/power numbers are the placeholder model.
 - **Export:** `.json` = full route (legs, profiles, request); `.csv` = one row per profile sample (leg, x, y, distance, time, elevation, slope, battery, energy used, power) with the totals in `#` header lines.
+
+- **NASA hillshade as the base relief.** `python tools/geotiff_to_spgrid.py --u8 geotiffs/ldem_87s_5mpp_hillshade.tif geotiffs/ldem_87s_5mpp_hillshade.spimg` (8 s). The app opens `<grid>_hillshade.spimg` automatically if it sits next to the grid, or use `--image`. Its alignment was checked against `ldem` (correlation 0.97 with a computed hillshade, 0.19 if flipped). Without it the app shades the DEM itself.
+- **Contour lines** (Display card): auto interval, every 5th line stronger; use them to tell a hill from a hollow.
+- `ldec_87s_5mpp.tif` is NOT used: it is a 5-class (0-4) 8-bit raster, 94% zeros with sparse speckle. Its meaning is not documented here, so it is not interpreted.

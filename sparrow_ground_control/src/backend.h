@@ -66,6 +66,8 @@ class Backend : public QObject {
   Q_PROPERTY(int sunOffset READ sunOffset WRITE setSunOffset NOTIFY settingsChanged)
   Q_PROPERTY(QString orderMode READ orderMode WRITE setOrderMode NOTIFY settingsChanged)
   Q_PROPERTY(bool autoPlan READ autoPlan WRITE setAutoPlan NOTIFY settingsChanged)
+  Q_PROPERTY(bool contours READ contours WRITE setContours NOTIFY settingsChanged)
+  Q_PROPERTY(bool hasImage READ hasImage NOTIFY terrainChanged)
   Q_PROPERTY(int mapStyle READ mapStyle WRITE setMapStyle NOTIFY settingsChanged)
   Q_PROPERTY(bool showSteep READ showSteep WRITE setShowSteep NOTIFY settingsChanged)
   Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
@@ -112,6 +114,10 @@ class Backend : public QObject {
   bool autoPlan() const { return autoPlan_; }
   QString orderMode() const { return orderMode_; }
   void setOrderMode(const QString& m);
+  bool contours() const { return contours_; }
+  void setContours(bool v) { if (v == contours_) return; contours_ = v; emit settingsChanged(); }
+  bool hasImage() const { return terrain_->hasImage(); }
+  bool openImage(const QString& path, QString* err = nullptr) { return terrain_->openImage(path, err); }
   int mapStyle() const { return mapStyle_; }
   void setMapStyle(int s) { s = std::min(2, std::max(0, s)); if (s == mapStyle_) return; mapStyle_ = s; emit settingsChanged(); }
   bool showSteep() const { return showSteep_; }
@@ -226,6 +232,7 @@ class Backend : public QObject {
   QByteArray lastJson_;
   QString planState_ = "idle", planKind_ = "idle";
   int mapStyle_ = 0;
+  bool contours_ = false;
   QString orderMode_ = "given";
   QTimer* debounce_;
   QFutureWatcher<PlanOutput>* watcher_;

@@ -25,6 +25,10 @@ int main(int argc, char** argv) {
   QCommandLineOption offsOpt("shot-offsets", "with --screenshot on a big map: waypoint offsets from the rover in metres, \"dx,dy;dx,dy\"", "list");
   QCommandLineOption styleOpt("map-style", "map layer: 0 relief, 1 elevation, 2 slope", "n");
   cli.addOption(styleOpt);
+  QCommandLineOption imageOpt("image", "SPIMG001 shaded-relief image (default: <grid>_hillshade.spimg if present)", "file");
+  cli.addOption(imageOpt);
+  QCommandLineOption contOpt("contours", "draw contour lines");
+  cli.addOption(contOpt);
   cli.addOption(gridOpt); cli.addOption(shotOpt); cli.addOption(frameOpt); cli.addOption(zoomOpt); cli.addOption(offsOpt);
   cli.process(app);
   const QString gridPath = cli.value(gridOpt);
@@ -33,6 +37,8 @@ int main(int argc, char** argv) {
   Backend backend;
   QString err;
   if (!backend.openTerrain(gridPath, &err)) { qCritical("%s", qPrintable(err)); return 1; }
+  if (cli.isSet(imageOpt)) { QString ie; if (!backend.openImage(cli.value(imageOpt), &ie)) qWarning("image ignored: %s", qPrintable(ie)); }
+  if (cli.isSet(contOpt)) backend.setContours(true);
   backend.startOverviews();
   if (cli.isSet(styleOpt)) backend.setMapStyle(cli.value(styleOpt).toInt());
 

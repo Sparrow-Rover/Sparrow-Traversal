@@ -260,6 +260,12 @@ Backend::~Backend() {
 
 bool Backend::openTerrain(const QString& path, QString* err) {
   if (!terrain_->open(path, err)) return false;
+  {  // shaded-relief image next to the grid (<name>.spgrid -> <name>_hillshade.spimg), if there is one
+    QString base = path; if (base.endsWith(".spgrid")) base.chop(7);
+    const QString img = base + "_hillshade.spimg";
+    QString ie;
+    if (QFile::exists(img) && !terrain_->openImage(img, &ie)) qWarning("hillshade image ignored: %s", qPrintable(ie));
+  }
   // Sensible start so Plan works at once: the rover at the map centre, or the nearest cell with data if that is blank.
   const double cx = terrain_->originX() + 0.5 * (terrain_->w() - 1) * terrain_->cell(), cy = terrain_->originY() + 0.5 * (terrain_->h() - 1) * terrain_->cell();
   for (int r = 0; r < 400 && !hasRover_; ++r)

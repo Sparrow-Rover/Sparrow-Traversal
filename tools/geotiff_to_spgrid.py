@@ -30,6 +30,17 @@ import tifffile
 _STATE = {}
 
 
+def decode_tile_u8(raw, tw, th, predictor, compression):
+    if compression in (8, 32946):
+        raw = zlib.decompress(raw)
+    a = np.frombuffer(raw, np.uint8).reshape(th, tw)
+    if predictor in (2, 3):  # horizontal differencing (the float predictor degenerates to this for 1-byte samples)
+        a = np.cumsum(a, axis=1, dtype=np.uint8)
+    elif predictor != 1:
+        raise ValueError(f"unsupported predictor {predictor}")
+    return a
+
+
 def decode_tile(raw, tw, th, predictor, compression):
     if compression in (8, 32946):
         raw = zlib.decompress(raw)
@@ -45,12 +56,12 @@ def decode_tile(raw, tw, th, predictor, compression):
     raise ValueError(f"unsupported predictor {predictor}")
 
 
-def _init(path, level):
+def _init(path, level, u8=False):
     with tifffile.TiffFile(path) as t:
         p = t.pages[level]
         _STATE.update(path=path, tw=p.tilewidth, th=p.tilelength, w=p.imagewidth, h=p.imagelength,
                       offs=list(p.dataoffsets), cnts=list(p.databytecounts),
-                      pred=int(p.predictor), comp=int(p.compression))
+                      pred=int(p.predictor), comp=int(p.compression), u8=u8)
     _STATE["f"] = open(path, "rb")
 
 
@@ -60,11 +71,12 @@ def _band(args):
     s = _STATE
     tw, th, w = s["tw"], s["th"], s["w"]
     ntx = (w + tw - 1) // tw
-    out = np.empty((th, ntx * tw), "<f4")
+    out = np.empty((th, ntx * tw), "u1" if s["u8"] else "<f4")
+    dec = decode_tile_u8 if s["u8"] else decode_tile
     for tx in range(ntx):
         i = ty * ntx + tx
         s["f"].seek(s["offs"][i])
-        out[:, tx * tw:(tx + 1) * tw] = decode_tile(s["f"].read(s["cnts"][i]), tw, th, s["pred"], s["comp"])
+        out[:, tx * tw:(tx + 1) * tw] = dec(s["f"].read(s["cnts"][i]), tw, th, s["pred"], s["comp"])
     return ty, out[:, :w]
 
 
@@ -75,6 +87,7 @@ def main():
     ap.add_argument("--level", type=int, default=0)
     ap.add_argument("--crop", type=int, nargs=4, metavar=("X0", "Y0", "X1", "Y1"))
     ap.add_argument("--nan-fill", type=float, default=None, help="replace NaN with this value (after scaling)")
+    ap.add_argument("--u8", action="store_true", help="8-bit image raster (e.g. a hillshade) -> SPIMG01; 0 = no data")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
 
@@ -82,8 +95,8 @@ def main():
         if a.level >= len(t.pages):
             sys.exit(f"level {a.level} out of range (file has {len(t.pages)} pages)")
         p = t.pages[a.level]
-        if p.dtype != np.float32 or p.samplesperpixel != 1 or not p.is_tiled:
-            sys.exit("only tiled single-band float32 TIFFs are supported")
+        if p.dtype != (np.uint8 if a.u8 else np.float32) or p.samplesperpixel != 1 or not p.is_tiled:
+            sys.exit("only tiled single-band float32 (or, with --u8, uint8) TIFFs are supported")
         W, H, tw, th = p.imagewidth, p.imagelength, p.tilewidth, p.tilelength
         p0 = t.pages[0]
         pxs = p0.tags["ModelPixelScaleTag"].value[0]
@@ -95,17 +108,25 @@ def main():
     if not (0 <= x0 < x1 <= W and 0 <= y0 < y1 <= H):
         sys.exit(f"crop outside the {W}x{H} raster")
     ow, oh = x1 - x0, y1 - y0
-    print(f"{a.src} level {a.level}: {W}x{H} px, {cell:g} m/px; writing {ow}x{oh} = {ow*oh*4/1e9:.2f} GB", flush=True)
+    bpp = 1 if a.u8 else 4
+    print(f"{a.src} level {a.level}: {W}x{H} px, {cell:g} m/px; writing {ow}x{oh} = {ow*oh*bpp/1e9:.2f} GB", flush=True)
 
     ty0, ty1 = y0 // th, (y1 - 1) // th
     nan_count, zmin, zmax = 0, np.inf, -np.inf
     t0 = time.time()
     with open(a.dst, "wb") as out:
-        out.write(b"SPGRID01" + struct.pack("<iiddd", ow, oh, cell, 0.0, 0.0))
-        out.truncate(40 + ow * oh * 4)
-        with mp.Pool(a.workers, initializer=_init, initargs=(a.src, a.level)) as pool:
+        out.write((b"SPIMG001" if a.u8 else b"SPGRID01") + struct.pack("<iiddd", ow, oh, cell, 0.0, 0.0))
+        out.truncate(40 + ow * oh * bpp)
+        with mp.Pool(a.workers, initializer=_init, initargs=(a.src, a.level, a.u8)) as pool:
             for k, (ty, band) in enumerate(pool.imap(_band, [(t_,) for t_ in range(ty0, ty1 + 1)])):
                 r0 = max(y0, ty * th); r1 = min(y1, ty * th + band.shape[0])
+                if a.u8:
+                    blk = band[r0 - ty * th:r1 - ty * th, x0:x1]
+                    out.seek(40 + (y1 - r1) * ow)
+                    out.write(np.ascontiguousarray(blk[::-1]).tobytes())
+                    if k % 10 == 0:
+                        print(f"  tile row {k+1}/{ty1-ty0+1}  {time.time()-t0:.0f}s", flush=True)
+                    continue
                 blk = band[r0 - ty * th:r1 - ty * th, x0:x1].astype("<f4", copy=True)
                 if a.scale != 1.0:
                     blk *= np.float32(a.scale)
@@ -123,7 +144,7 @@ def main():
                 if k % 10 == 0:
                     print(f"  tile row {k+1}/{ty1-ty0+1}  {time.time()-t0:.0f}s", flush=True)
     meta = {
-        "source": os.path.basename(a.src), "format": "SPGRID01", "level": a.level, "cell_m": cell,
+        "source": os.path.basename(a.src), "format": "SPIMG001" if a.u8 else "SPGRID01", "level": a.level, "cell_m": cell,
         "width": ow, "height": oh, "value_scale": a.scale,
         "frame": "local map frame: x east, y north, cell(0,0) = south-west pixel centre at (0,0) m",
         "source_crs": "Moon 2000 south polar stereographic (see GeoTIFF GeoKeys); source metres",
@@ -134,7 +155,10 @@ def main():
     }
     with open(a.dst + ".json", "w") as f:
         json.dump(meta, f, indent=2)
-    print(f"done in {time.time()-t0:.0f}s: z range {zmin:.3f}..{zmax:.3f}, NaN cells {nan_count}")
+    if a.u8:
+        print(f"done in {time.time()-t0:.0f}s")
+    else:
+        print(f"done in {time.time()-t0:.0f}s: z range {zmin:.3f}..{zmax:.3f}, NaN cells {nan_count}")
 
 
 if __name__ == "__main__":

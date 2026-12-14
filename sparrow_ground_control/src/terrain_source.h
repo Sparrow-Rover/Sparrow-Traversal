@@ -24,6 +24,10 @@ class TerrainSource {
  public:
   bool open(const QString& path, QString* err);
   bool isOpen() const { return z_ != nullptr; }
+  // Optional co-registered 8-bit shaded-relief image (SPIMG001, same size/cell/origin as the grid), e.g. the NASA
+  // hillshade GeoTIFF converted with tools/geotiff_to_spgrid.py --u8. Memory-mapped; used for the "Relief" layer.
+  bool openImage(const QString& path, QString* err);
+  bool hasImage() const { return g_ != nullptr; }
   // Builds the overview levels. Blocking (run it on a worker thread). Reads the whole base file once, sequentially.
   // progress(0..1) may be called from the calling thread. Returns false if cancelled.
   bool buildOverviews(const std::function<void(double)>& progress = {}, const std::atomic<bool>* cancel = nullptr);
@@ -46,7 +50,7 @@ class TerrainSource {
 
   // Hillshade (+ red overlay where terrain is steeper than steepDeg, if > 0) for the view, size pxW x pxH.
   // Transparent outside the grid. Slope shading at coarse levels is approximate (averaged heights).
-  QImage render(const MapView& v, int pxW, int pxH, double steepDeg, int style = 0) const;  // style: 0 shaded relief, 1 elevation colour, 2 slope colour
+  QImage render(const MapView& v, int pxW, int pxH, double steepDeg, int style = 0, bool contours = false) const;  // style: 0 shaded relief, 1 elevation colour, 2 slope colour
 
   // Copy a window [x0,x1)x[y0,y1) of base cells into a planner grid (origin carried over, so map-frame coordinates
   // stay valid). Returns false if the window is empty.
@@ -63,12 +67,13 @@ class TerrainSource {
   int levelFactor(int i) const { return levels_[std::size_t(i)].f; }
 
  private:
-  struct Level { int f = 1, w = 0, h = 0; std::vector<float> z; };
+  struct Level { int f = 1, w = 0, h = 0; std::vector<float> z; std::vector<std::uint8_t> g; };
   struct Ref { const float* z; int w, h, f; };
   Ref ref(int idx) const;  // idx < 0 -> base
   static double bil(const Ref& r, double fx, double fy);
 
-  std::unique_ptr<QFile> file_;
+  std::unique_ptr<QFile> file_, imgFile_;
+  const std::uint8_t* g_ = nullptr;
   const float* z_ = nullptr;
   int w_ = 0, h_ = 0;
   double cell_ = 1, ox_ = 0, oy_ = 0, zmin_ = 0, zmax_ = 1;
