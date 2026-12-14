@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
         if (frameSet) { backend.setSearchVisible(true); backend.skipSearch(); backend.setPlayPos(frame * backend.playTotal()); } else backend.skipSearch();
         return;
       }
-      if (*state == 2 && *ticks >= 4) {  // let the renderer settle
+      if (*state == 2 && *ticks >= 16) {  // let the renderer settle (a 2x display renders 4x the pixels)
         poll->stop();
         auto* win = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
         if (!win) { qCritical("no window"); QCoreApplication::exit(4); return; }

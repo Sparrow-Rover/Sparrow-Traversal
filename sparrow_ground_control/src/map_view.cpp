@@ -44,7 +44,7 @@ void MapViewItem::fit() {
 }
 void MapViewItem::zoomBy(double f) {
   const QPointF c(width() / 2, height() / 2), w = s2w(c);
-  v_.s = std::min(60.0, std::max(1e-3, v_.s * f));
+  v_.s = std::min(2.5, std::max(1e-3, v_.s * f));  // 12 px per 5 m cell: past that there is no more real detail
   v_.vx = w.x() - c.x() / v_.s; v_.vy = w.y() - (height() - c.y()) / v_.s;
   requestRender(); update();
 }
@@ -66,7 +66,16 @@ void MapViewItem::startRender() {
   const int style = b_->mapStyle();
   const bool contours = b_->contours();
   renderedView_ = v;
-  watcher_->setFuture(QtConcurrent::run([t, v, w, h, steep, style, contours] { return t->render(v, w, h, steep, style, contours); }));
+  // Render at the screen's physical resolution (Retina = 2x), otherwise the map is a half-resolution image stretched up
+  const double dpr = dpr_();
+  MapView pv = v; pv.s *= dpr;
+  const int pw = int(std::lround(w * dpr)), ph = int(std::lround(h * dpr));
+  renderedDpr_ = dpr;
+  watcher_->setFuture(QtConcurrent::run([t, pv, pw, ph, steep, style, contours, dpr] {
+    QImage im = t->render(pv, pw, ph, steep, style, contours);
+    im.setDevicePixelRatio(dpr);
+    return im;
+  }));
 }
 
 void MapViewItem::paint(QPainter* p) {
@@ -75,9 +84,10 @@ void MapViewItem::paint(QPainter* p) {
   p->setRenderHint(QPainter::Antialiasing, true);
   if (!img_.isNull()) {  // draw the last rendered image, transformed to the current view while a new one is made
     const double k = v_.s / imgView_.s;
-    const QPointF tl = w2s(imgView_.vx, imgView_.vy + img_.height() / imgView_.s, v_);
-    p->setRenderHint(QPainter::SmoothPixmapTransform, k < 4);
-    p->drawImage(QRectF(tl.x(), tl.y(), img_.width() * k, img_.height() * k), img_);
+    const QSizeF logical = img_.deviceIndependentSize();
+    const QPointF tl = w2s(imgView_.vx, imgView_.vy + logical.height() / imgView_.s, v_);
+    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p->drawImage(QRectF(tl.x(), tl.y(), logical.width() * k, logical.height() * k), img_);
   }
   const TerrainSource& t = b_->terrain();
   const QPointF a = w2s(t.originX() - t.cell() / 2, t.originY() - t.cell() / 2, v_), c = w2s(t.originX() + (t.w() - 0.5) * t.cell(), t.originY() + (t.h() - 0.5) * t.cell(), v_);
@@ -131,17 +141,20 @@ void MapViewItem::drawSearch(QPainter* p) {
   const RouteView& R = b_->route();
   if (!R.valid || R.traces.isEmpty() || !b_->searchVisible()) { explSerial_ = -1; return; }
   const int W = int(width()), H = int(height());
-  const bool same = explSerial_ == b_->routeSerial() && explImg_.size() == QSize(W, H) && explView_.s == v_.s && explView_.vx == v_.vx && explView_.vy == v_.vy;
+  const bool same = explSerial_ == b_->routeSerial() && explImg_.deviceIndependentSize().toSize() == QSize(W, H) && explImg_.devicePixelRatio() == dpr_() && explView_.s == v_.s && explView_.vx == v_.vx && explView_.vy == v_.vy;
   bool full = !same;
   for (int i = 0; i < R.traces.size() && !full; ++i) if (i < explCount_.size() && b_->traceShown(i) < explCount_[i]) full = true;  // scrubbed backwards
   if (full) {
-    explImg_ = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
+    const double dpr = dpr_();
+    explImg_ = QImage(int(std::lround(W * dpr)), int(std::lround(H * dpr)), QImage::Format_ARGB32_Premultiplied);
+    explImg_.setDevicePixelRatio(dpr);
     explImg_.fill(Qt::transparent);
     explCount_ = QVector<int>(R.traces.size(), 0);
     explView_ = v_; explSerial_ = b_->routeSerial();
   }
   QPainter ip(&explImg_);
   ip.setPen(Qt::NoPen);
+  ip.setRenderHint(QPainter::Antialiasing, true);
   for (int i = 0; i < R.traces.size(); ++i) {
     const TraceLeg& T = R.traces[i];
     const int k = b_->traceShown(i);
@@ -159,6 +172,7 @@ void MapViewItem::drawSearch(QPainter* p) {
   ip.end();
   const bool finished = b_->activeLeg() < 0 && !b_->playing();
   p->setOpacity(finished ? 0.5 : 1.0);  // once the replay is done, let the final route stand out
+  p->setRenderHint(QPainter::SmoothPixmapTransform, true);
   p->drawImage(0, 0, explImg_);
   p->setOpacity(1.0);
   // the branch the search is probing right now: the parent chain of the newest expansion
@@ -246,7 +260,7 @@ void MapViewItem::hoverMoveEvent(QHoverEvent* e) { describe(e->position()); }
 void MapViewItem::wheelEvent(QWheelEvent* e) {
   const QPointF p = e->position(), w = s2w(p);
   const double f = std::exp(e->angleDelta().y() * 0.0015);
-  v_.s = std::min(60.0, std::max(1e-3, v_.s * f));
+  v_.s = std::min(2.5, std::max(1e-3, v_.s * f));  // 12 px per 5 m cell: past that there is no more real detail
   v_.vx = w.x() - p.x() / v_.s; v_.vy = w.y() - (height() - p.y()) / v_.s;
   requestRender(); update();
 }

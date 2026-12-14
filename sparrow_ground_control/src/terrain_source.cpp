@@ -279,7 +279,12 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
         const double tr = 96 + 130 * u, tg = 124 + 82 * u, tb = 162 + 8 * u;
         const double k = 0.30;
         rr = (236 * (1 - k) + tr * k) * lum; gg = (237 * (1 - k) + tg * k) * lum; bb = (240 * (1 - k) + tb * k) * lum;
-        if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.80 + 229 * 0.20; gg = gg * 0.80 + 72 * 0.20; bb = bb * 0.80 + 77 * 0.20; }
+        if (steepTan < 1e200) {  // soft-edged tint, not a hard per-cell threshold (that read as pixelated blotches)
+          const double sl = std::hypot(gx, gy), t0 = steepTan * 0.90, t1 = steepTan * 1.10;
+          double a = std::min(1.0, std::max(0.0, (sl - t0) / (t1 - t0)));
+          a = a * a * (3 - 2 * a) * 0.22;
+          rr = rr * (1 - a) + 229 * a; gg = gg * (1 - a) + 72 * a; bb = bb * (1 - a) + 77 * a;
+        }
       }
       if (cInt > 0) {
         const double zr = bil(r, fx + pxStep, fy), zu = bil(r, fx, fy + pxStep);

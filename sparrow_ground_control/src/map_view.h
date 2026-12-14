@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QQuickPaintedItem>
+#include <QQuickWindow>
 #include <QtQml/qqmlregistration.h>
 #include "backend.h"
 
@@ -46,6 +47,8 @@ class MapViewItem : public QQuickPaintedItem {
   void drawScaleBar(QPainter* p);
   // incremental cache of the search replay (points are plotted once; only re-plotted when the view or route changes)
   QImage explImg_;
+  double renderedDpr_ = 1.0;
+  double dpr_() const { return window() ? std::min(2.0, std::max(1.0, window()->effectiveDevicePixelRatio())) : 1.0; }
   MapView explView_;
   int explSerial_ = -1;
   QVector<int> explCount_;
