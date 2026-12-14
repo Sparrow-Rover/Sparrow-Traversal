@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 static_assert(Q_BYTE_ORDER == Q_LITTLE_ENDIAN, "SPGRID01 is little-endian; this build assumes a little-endian host");
 
 namespace {
 constexpr qint64 kHeader = 40;
-constexpr int kMaxOverviewDim = 4096;
+constexpr int kMaxOverviewDim = 5000;  // finest overview <= 5000 x 5000 floats (100 MB)
 }  // namespace
 
 bool TerrainSource::open(const QString& path, QString* err) {
@@ -42,6 +43,7 @@ bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, 
   int f0 = 1;
   while ((std::max(w_, h_) + f0 - 1) / f0 > kMaxOverviewDim) f0 *= 2;
   double lo = 1e300, hi = -1e300;
+  bool nanSeen = false;
   auto boxLevel = [&](const float* src, int sw, int sh, int sf, int tf, Level& L, bool trackRange) {
     // average tf x tf blocks of src (itself a level with factor sf); output factor sf*tf
     L.f = sf * tf; L.w = (sw + tf - 1) / tf; L.h = (sh + tf - 1) / tf;
@@ -55,11 +57,12 @@ bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, 
           for (int dx = 0; dx < tf; ++dx) {
             const int xx = x * tf + dx; if (xx >= sw) break;
             const float v = src[std::size_t(yy) * std::size_t(sw) + std::size_t(xx)];
+            if (std::isnan(v)) { if (trackRange) nanSeen = true; continue; }  // no-data: ignore in the average
             sum += v; ++n;
             if (trackRange) { lo = std::min<double>(lo, v); hi = std::max<double>(hi, v); }
           }
         }
-        L.z[std::size_t(y) * std::size_t(L.w) + std::size_t(x)] = float(sum / std::max(1, n));
+        L.z[std::size_t(y) * std::size_t(L.w) + std::size_t(x)] = n ? float(sum / n) : std::numeric_limits<float>::quiet_NaN();
       }
       if (progress && trackRange && (y & 63) == 0) progress(0.9 * double(y) / L.h);
     }
@@ -68,6 +71,7 @@ bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, 
   Level first;
   if (!boxLevel(z_, w_, h_, 1, std::max(2, f0), first, true)) return false;  // f0==1 still builds the factor-2 level
   zmin_ = lo; zmax_ = hi;
+  hasNoData_ = nanSeen;
   levels_.push_back(std::move(first));
   while (std::max(levels_.back().w, levels_.back().h) > 16) {
     Level next;
@@ -99,7 +103,11 @@ double TerrainSource::bil(const Ref& r, double fx, double fy) {
 bool TerrainSource::contains(double x, double y) const {
   return z_ && x >= ox_ - cell_ / 2 && x <= ox_ + (w_ - 0.5) * cell_ && y >= oy_ - cell_ / 2 && y <= oy_ + (h_ - 0.5) * cell_;
 }
-double TerrainSource::elevation(double x, double y) const { return bil(ref(-1), (x - ox_) / cell_, (y - oy_) / cell_); }
+double TerrainSource::elevation(double x, double y) const {
+  if (!contains(x, y)) return std::numeric_limits<double>::quiet_NaN();
+  return bil(ref(-1), (x - ox_) / cell_, (y - oy_) / cell_);
+}
+bool TerrainSource::hasData(double x, double y) const { return contains(x, y) && std::isfinite(elevation(x, y)); }
 double TerrainSource::slopeDeg(double x, double y) const {
   const Ref r = ref(-1);
   const double fx = (x - ox_) / cell_, fy = (y - oy_) / cell_;
@@ -142,7 +150,9 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       if (wx < x0 || wx > x1) continue;
       const double fx = ((wx - ox_) / cell_ - (r.f - 1) * 0.5) / r.f, fy = ((wy - oy_) / cell_ - (r.f - 1) * 0.5) / r.f;
       const double z = bil(r, fx, fy);
-      const double gx = (bil(r, fx + 0.5, fy) - bil(r, fx - 0.5, fy)) / lc, gy = (bil(r, fx, fy + 0.5) - bil(r, fx, fy - 0.5)) / lc;
+      if (!std::isfinite(z)) { line[px] = qRgba(14, 17, 22, 255); continue; }  // no-data: near-black
+      double gx = (bil(r, fx + 0.5, fy) - bil(r, fx - 0.5, fy)) / lc, gy = (bil(r, fx, fy + 0.5) - bil(r, fx, fy - 0.5)) / lc;
+      if (!std::isfinite(gx) || !std::isfinite(gy)) gx = gy = 0.0;  // edge of the data: flat shading
       const double nl = std::sqrt(gx * gx + gy * gy + 1.0);
       const double sh = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
       const double t = std::min(1.0, std::max(0.0, (z - zmin_) / zrange));
@@ -154,7 +164,7 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
   return img;
 }
 
-bool TerrainSource::crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& out) const {
+bool TerrainSource::crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& out, std::vector<std::uint8_t>* nodata) const {
   x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(w_, x1); y1 = std::min(h_, y1);
   if (!z_ || x1 - x0 < 2 || y1 - y0 < 2) return false;
   out = sparrow::HeightGrid(x1 - x0, y1 - y0, cell_);
@@ -162,5 +172,55 @@ bool TerrainSource::crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& ou
   out.origin_y = oy_ + y0 * cell_;
   for (int y = y0; y < y1; ++y)
     std::memcpy(&out.z[std::size_t(y - y0) * std::size_t(out.w)], z_ + std::size_t(y) * std::size_t(w_) + std::size_t(x0), std::size_t(out.w) * 4);
+  double sum = 0; std::size_t n = 0;
+  for (float v : out.z) if (std::isfinite(v)) { sum += v; ++n; }
+  const bool anyNaN = n != out.z.size();
+  if (nodata) nodata->assign(out.z.size(), 0);
+  if (anyNaN) {
+    const float fill = n ? float(sum / double(n)) : 0.f;
+    if (nodata) {
+      for (int y = 0; y < out.h; ++y)
+        for (int x = 0; x < out.w; ++x)
+          if (!std::isfinite(out.z[out.idx(x, y)]))
+            for (int dy = -2; dy <= 2; ++dy)
+              for (int dx = -2; dx <= 2; ++dx)
+                if (out.in(x + dx, y + dy)) (*nodata)[out.idx(x + dx, y + dy)] = 1;
+    }
+    for (float& v : out.z) if (!std::isfinite(v)) v = fill;
+  }
+  return true;
+}
+
+bool TerrainSource::cropDecimated(int x0, int y0, int x1, int y1, int f, sparrow::HeightGrid& out, std::vector<std::uint8_t>* nodata) const {
+  if (f <= 1) return crop(x0, y0, x1, y1, out, nodata);
+  x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(w_, x1); y1 = std::min(h_, y1);
+  const int ow = (x1 - x0) / f, oh = (y1 - y0) / f;  // whole blocks only
+  if (!z_ || ow < 2 || oh < 2) return false;
+  out = sparrow::HeightGrid(ow, oh, cell_ * f);
+  out.origin_x = ox_ + (x0 + (f - 1) * 0.5) * cell_;
+  out.origin_y = oy_ + (y0 + (f - 1) * 0.5) * cell_;
+  std::vector<std::uint8_t> bad(out.z.size(), 0);
+  double sum = 0; std::size_t n = 0;
+  for (int j = 0; j < oh; ++j)
+    for (int i = 0; i < ow; ++i) {
+      double s = 0; int c = 0;
+      for (int dy = 0; dy < f; ++dy) {
+        const float* row = z_ + std::size_t(y0 + j * f + dy) * std::size_t(w_) + std::size_t(x0 + i * f);
+        for (int dx = 0; dx < f; ++dx) if (std::isfinite(row[dx])) { s += row[dx]; ++c; }
+      }
+      const std::size_t k = out.idx(i, j);
+      if (c * 2 > f * f) { out.z[k] = float(s / c); sum += out.z[k]; ++n; } else { out.z[k] = 0.f; bad[k] = 1; }
+    }
+  if (nodata) nodata->assign(out.z.size(), 0);
+  const float fill = n ? float(sum / double(n)) : 0.f;
+  for (int j = 0; j < oh; ++j)
+    for (int i = 0; i < ow; ++i)
+      if (bad[out.idx(i, j)]) {
+        out.z[out.idx(i, j)] = fill;
+        if (nodata)
+          for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+              if (out.in(i + dx, j + dy)) (*nodata)[out.idx(i + dx, j + dy)] = 1;
+      }
   return true;
 }

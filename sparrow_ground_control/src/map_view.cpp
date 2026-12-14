@@ -6,7 +6,7 @@
 #include <QtConcurrent>
 #include <cmath>
 
-static const QColor kLegColors[] = {QColor("#4aa3ff"), QColor("#46c37b"), QColor("#f0b34a"), QColor("#c07bff"), QColor("#ff7ab8"), QColor("#3fd0d0")};
+static const QColor kLegColors[] = {QColor("#4c9aff"), QColor("#a78bfa"), QColor("#f472b6"), QColor("#22d3ee"), QColor("#fbbf24"), QColor("#a3e635")};
 
 MapViewItem::MapViewItem(QQuickItem* parent) : QQuickPaintedItem(parent), watcher_(new QFutureWatcher<QImage>(this)) {
   setAcceptedMouseButtons(Qt::AllButtons);
@@ -27,6 +27,7 @@ void MapViewItem::setBackend(Backend* b) {
   b_ = b;
   if (b_) {
     connect(b_, &Backend::viewNeedsRedraw, this, [this] { update(); });
+    connect(b_, &Backend::playbackChanged, this, [this] { update(); });
     connect(b_, &Backend::settingsChanged, this, [this] { requestRender(); update(); });
     connect(b_, &Backend::terrainChanged, this, [this] { if (b_->terrainReady()) requestRender(); });
   }
@@ -88,23 +89,24 @@ void MapViewItem::paint(QPainter* p) {
     const QRectF r(w2s(std::min(ko_[0], ko_[2]), std::max(ko_[1], ko_[3]), v_), w2s(std::max(ko_[0], ko_[2]), std::min(ko_[1], ko_[3]), v_));
     p->setPen(QColor("#f0b34a")); p->setBrush(QColor(240, 179, 74, 50)); p->drawRect(r);
   }
+  drawSearch(p);
   // route
   const RouteView& R = b_->route();
   if (R.valid)
     for (int i = 0; i < R.legs.size(); ++i) {
       const LegView& L = R.legs[i];
-      if (L.path.size() < 2) continue;
+      if (L.path.size() < 2 || !b_->legSearchDone(i)) continue;  // the final path appears once its search has finished
       QPolygonF poly;
       for (const QPointF& q : L.path) poly << w2s(q.x(), q.y(), v_);
       p->setBrush(Qt::NoBrush);
       p->setPen(QPen(QColor(0, 0, 0, 170), 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->drawPolyline(poly);
-      p->setPen(QPen(L.ok ? kLegColors[i % 6] : QColor("#ef5350"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->drawPolyline(poly);
+      p->setPen(QPen(L.ok ? kLegColors[i % 6] : QColor("#e5534b"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->drawPolyline(poly);
     }
   QFont f = p->font(); f.setBold(true); f.setPixelSize(12); p->setFont(f);
   const auto& wps = b_->wps();
   for (int i = 0; i < wps.size(); ++i) {
     const QPointF s = w2s(wps[i].x(), wps[i].y(), v_);
-    p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(b_->failedLeg() == i ? QColor("#ef5350") : QColor("#ffffff"));
+    p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(b_->failedLeg() == i ? QColor("#e5534b") : QColor("#ffffff"));
     p->drawEllipse(s, 11, 11);
     p->setPen(QColor("#10151b")); p->drawText(QRectF(s.x() - 11, s.y() - 11, 22, 22), Qt::AlignCenter, QString::number(i + 1));
   }
@@ -113,11 +115,76 @@ void MapViewItem::paint(QPainter* p) {
     QPolygonF tri; tri << QPointF(s.x(), s.y() - 12) << QPointF(s.x() + 10, s.y() + 9) << QPointF(s.x() - 10, s.y() + 9);
     p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(QColor("#46c37b")); p->drawPolygon(tri);
   }
+  drawScaleBar(p);
   const int hs = b_->hoverSample();
   if (R.valid && hs >= 0 && hs < R.samples.size()) {
     const QPointF s = w2s(R.samples[hs].x, R.samples[hs].y, v_);
     p->setPen(QPen(QColor("#10151b"), 2)); p->setBrush(Qt::white); p->drawEllipse(s, 6, 6);
   }
+}
+
+static const QRgb kRamp[8] = {qRgb(110, 64, 170), qRgb(80, 90, 200), qRgb(50, 130, 215), qRgb(30, 170, 200), qRgb(40, 200, 160), qRgb(120, 220, 110), qRgb(210, 225, 70), qRgb(250, 190, 50)};
+
+void MapViewItem::drawSearch(QPainter* p) {
+  const RouteView& R = b_->route();
+  if (!R.valid || R.traces.isEmpty() || !b_->searchVisible()) { explSerial_ = -1; return; }
+  const int W = int(width()), H = int(height());
+  const bool same = explSerial_ == b_->routeSerial() && explImg_.size() == QSize(W, H) && explView_.s == v_.s && explView_.vx == v_.vx && explView_.vy == v_.vy;
+  bool full = !same;
+  for (int i = 0; i < R.traces.size() && !full; ++i) if (i < explCount_.size() && b_->traceShown(i) < explCount_[i]) full = true;  // scrubbed backwards
+  if (full) {
+    explImg_ = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
+    explImg_.fill(Qt::transparent);
+    explCount_ = QVector<int>(R.traces.size(), 0);
+    explView_ = v_; explSerial_ = b_->routeSerial();
+  }
+  QPainter ip(&explImg_);
+  ip.setPen(Qt::NoPen);
+  for (int i = 0; i < R.traces.size(); ++i) {
+    const TraceLeg& T = R.traces[i];
+    const int k = b_->traceShown(i);
+    const double sz = std::max(1.6, T.cell * v_.s);
+    const int n = std::max(1, int(T.x.size()));
+    for (int j = explCount_[i]; j < k; ++j) {
+      QColor col(kRamp[std::min(7, j * 8 / n)]);
+      col.setAlpha(sz > 3 ? 150 : 120);
+      ip.setBrush(col);
+      const QPointF s = w2s(T.x[j], T.y[j], v_);
+      ip.drawRect(QRectF(s.x() - sz / 2, s.y() - sz / 2, sz, sz));
+    }
+    explCount_[i] = k;
+  }
+  ip.end();
+  const bool finished = b_->activeLeg() < 0 && !b_->playing();
+  p->setOpacity(finished ? 0.5 : 1.0);  // once the replay is done, let the final route stand out
+  p->drawImage(0, 0, explImg_);
+  p->setOpacity(1.0);
+  // the branch the search is probing right now: the parent chain of the newest expansion
+  const int a = b_->activeLeg();
+  if (a >= 0 && b_->traceShown(a) > 0) {
+    const TraceLeg& T = R.traces[a];
+    QPolygonF chain;
+    int idx = b_->traceShown(a) - 1;
+    for (int guard = 0; idx >= 0 && guard < 20000; ++guard, idx = T.parent[idx]) chain << w2s(T.x[idx], T.y[idx], v_);
+    p->setBrush(Qt::NoBrush);
+    p->setPen(QPen(QColor(255, 255, 255, 230), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p->drawPolyline(chain);
+    if (!chain.isEmpty()) { p->setBrush(QColor("#ffd23f")); p->setPen(QPen(QColor("#10151b"), 1.5)); p->drawEllipse(chain.first(), 5, 5); }
+  }
+}
+
+void MapViewItem::drawScaleBar(QPainter* p) {
+  const double target = 110.0 / v_.s;  // metres spanned by ~110 px
+  const double mag = std::pow(10.0, std::floor(std::log10(target)));
+  double len = mag;
+  for (double m : {1.0, 2.0, 5.0, 10.0}) if (mag * m <= target) len = mag * m;
+  const double px = len * v_.s, x = 18, y = height() - 46;
+  const QString label = len >= 1000 ? QString::number(len / 1000, 'g', 3) + " km" : QString::number(len, 'g', 3) + " m";
+  p->setPen(QPen(QColor(0, 0, 0, 170), 4)); p->drawLine(QPointF(x, y), QPointF(x + px, y));
+  p->setPen(QPen(QColor("#e6edf3"), 2)); p->drawLine(QPointF(x, y), QPointF(x + px, y));
+  p->drawLine(QPointF(x, y - 4), QPointF(x, y + 4)); p->drawLine(QPointF(x + px, y - 4), QPointF(x + px, y + 4));
+  QFont f = p->font(); f.setPixelSize(11); f.setBold(true); p->setFont(f);
+  p->setPen(QColor(0, 0, 0, 200)); p->drawText(QPointF(x + 1, y - 7 + 1), label);
+  p->setPen(QColor("#e6edf3")); p->drawText(QPointF(x, y - 7), label);
 }
 
 int MapViewItem::hitWaypoint(const QPointF& p) const {
@@ -129,7 +196,9 @@ int MapViewItem::hitWaypoint(const QPointF& p) const {
 void MapViewItem::describe(const QPointF& screen) {
   if (!b_) return;
   const QPointF w = s2w(screen);
-  if (b_->terrain().contains(w.x(), w.y()))
+  if (b_->terrain().contains(w.x(), w.y()) && !b_->terrain().hasData(w.x(), w.y()))
+    emit hoverInfo(QString("x %1  y %2 m    no data").arg(w.x(), 0, 'f', 0).arg(w.y(), 0, 'f', 0));
+  else if (b_->terrain().contains(w.x(), w.y()))
     emit hoverInfo(QString("x %1  y %2 m    elev %3 m    slope %4 deg").arg(w.x(), 0, 'f', 0).arg(w.y(), 0, 'f', 0)
                        .arg(b_->terrain().elevation(w.x(), w.y()), 0, 'f', 1).arg(b_->terrain().slopeDeg(w.x(), w.y()), 0, 'f', 1));
 }

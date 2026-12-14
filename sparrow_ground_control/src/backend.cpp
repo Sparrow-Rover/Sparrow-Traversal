@@ -1,6 +1,7 @@
 #include "backend.h"
 #include <QFile>
 #include <QJsonArray>
+#include <QLocale>
 #include <QJsonDocument>
 #include <QTimer>
 #include <QtConcurrent>
@@ -43,7 +44,7 @@ RouteView parseRoute(const QJsonObject& o, QString* err) {
     pt(lo["from"], &a); pt(lo["to"], &b);
     if (!a || !b) return fail("a plan leg has a malformed from/to");
     L.ok = lo["ok"].toBool(); L.reject = lo["reject"].toString(); L.message = lo["message"].toString();
-    L.planMs = lo["planning_ms"].toDouble(); L.curvViolations = lo["curvature_violations"].toInt();
+    L.planMs = lo["planning_ms"].toDouble(); L.expanded = qint64(lo["expanded"].toDouble()); L.curvViolations = lo["curvature_violations"].toInt();
     for (const QJsonValue& pv : lo["path"].toArray()) {
       bool g; const QPointF p = pt(pv, &g);
       if (!g) return fail("a plan path point is malformed");
@@ -77,8 +78,12 @@ RouteView parseRoute(const QJsonObject& o, QString* err) {
 }
 
 // ------------------------------------------------------------------------------------------------ planning worker
-QByteArray Backend::runPlan(const TerrainSource* t, const QJsonObject& q) {
-  auto fatal = [](const QString& m) { return QJsonDocument(QJsonObject{{"schema", "sparrow-route-1"}, {"ok", false}, {"fatal", m}}).toJson(QJsonDocument::Compact); };
+PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool recordTrace) {
+  PlanOutput out;
+  auto fatal = [&](const QString& m) {
+    out.json = QJsonDocument(QJsonObject{{"schema", "sparrow-route-1"}, {"ok", false}, {"fatal", m}}).toJson(QJsonDocument::Compact);
+    return out;
+  };
   bool ok;
   RouteRequest rq;
   const QPointF s = pt(q["start"], &ok);
@@ -95,19 +100,27 @@ QByteArray Backend::runPlan(const TerrainSource* t, const QJsonObject& q) {
   rq.mode = q["mode"].toString() == "safest" ? Mode::Safest : Mode::Fastest;
   rq.sunlight_only = q["sunlight"].toBool();
   rq.battery_wh = q["battery_wh"].toDouble(-1.0);
+  rq.record_trace = recordTrace;
 
-  // Planning window: bounding box of the route plus a margin, clipped to the map. The planner holds its grid in RAM,
-  // so a multi-GB map is planned through a window, never loaded whole.
+  // Planning window: bounding box of the route plus a margin, clipped to the map. The planner holds its grid in RAM, so
+  // a multi-GB map is planned through a window, never loaded whole. If the window has more cells than the planner
+  // cap, it is block-averaged by an integer factor (coarser planning cell) so a route of any length still fits.
   const double span = std::max(maxx - minx, maxy - miny), margin = std::max(200.0, 0.3 * span);
   const double c = t->cell();
-  const int x0 = int(std::floor((minx - margin - t->originX()) / c)), x1 = int(std::ceil((maxx + margin - t->originX()) / c)) + 1;
-  const int y0 = int(std::floor((miny - margin - t->originY()) / c)), y1 = int(std::ceil((maxy + margin - t->originY()) / c)) + 1;
-  const long long cells = (long long)(std::min(x1, t->w()) - std::max(x0, 0)) * (std::min(y1, t->h()) - std::max(y0, 0));
+  const int x0 = std::max(0, int(std::floor((minx - margin - t->originX()) / c))), x1 = std::min(t->w(), int(std::ceil((maxx + margin - t->originX()) / c)) + 1);
+  const int y0 = std::max(0, int(std::floor((miny - margin - t->originY()) / c))), y1 = std::min(t->h(), int(std::ceil((maxy + margin - t->originY()) / c)) + 1);
+  if (x1 - x0 < 2 || y1 - y0 < 2) return fatal("planning window is outside the map");
   constexpr long long kMaxCells = 1536LL * 1536LL;  // TBD - placeholder planning-window cap, to be set from Orin memory/time
-  if (cells > kMaxCells)
-    return fatal("route spans too much terrain for one planning window (" + QString::number(cells) + " cells, cap " + QString::number(kMaxCells) + "). Add intermediate waypoints or plan a shorter route.");
+  constexpr int kMaxDecimation = 64;
+  int f = 1;
+  while (((long long)(x1 - x0) / f) * ((long long)(y1 - y0) / f) > kMaxCells && f < kMaxDecimation) f *= 2;
+  if (((long long)(x1 - x0) / f) * ((long long)(y1 - y0) / f) > kMaxCells)
+    return fatal("route spans too much terrain even at the coarsest planning resolution. Add intermediate waypoints.");
   HeightGrid g;
-  if (!t->crop(x0, y0, x1, y1, g)) return fatal("planning window is outside the map");
+  std::vector<std::uint8_t> nodata;
+  if (!t->cropDecimated(x0, y0, x1, y1, f, g, &nodata)) return fatal("planning window is outside the map");
+  out.planCellM = g.cell;
+  out.decimation = f;
 
   PlannerSettings set;
   set.fastest.battery.enabled = true;  // battery floor is a HARD constraint in the app
@@ -116,29 +129,57 @@ QByteArray Backend::runPlan(const TerrainSource* t, const QJsonObject& q) {
   const double climb = q["climb_deg"].toDouble(-1), cross = q["cross_deg"].toDouble(-1);
   if (climb >= 1 && cross >= 1) { cfg.slope.climb_deg = climb; cfg.slope.cross_deg = cross; }  // 25 vs 30 deg stays a parameter
   set.sun_slot_offset = q["sun_offset"].toInt(0);
+  const double ox = g.origin_x, oy = g.origin_y;
   TraversePlanner tp(std::move(g), set);
   tp.setBatteryEps(0.05);
+  tp.setKeepoutMask(nodata);  // no-data cells are keep-out; they can never be driven over
   for (const QJsonValue& kv : q["keepout"].toArray()) {
     const QJsonArray k = kv.toArray();
     if (k.size() == 4) tp.addKeepoutRect(k[0].toDouble(), k[1].toDouble(), k[2].toDouble(), k[3].toDouble());
   }
   RoutePlanner rp(tp);
   const RouteResult R = rp.plan(rq);
-  return QByteArray::fromStdString(toJson(R, rq.mode, rq.sunlight_only));
+  out.json = QByteArray::fromStdString(toJson(R, rq.mode, rq.sunlight_only));
+  if (recordTrace)
+    for (const RouteLeg& L : R.legs) {
+      TraceLeg tl;
+      tl.cell = tp.grid().cell;
+      tl.truncated = L.trace.truncated;
+      tl.expanded = qint64(L.resp.expanded);
+      const int n = int(L.trace.size());
+      tl.x.resize(n); tl.y.resize(n); tl.parent.resize(n);
+      for (int i = 0; i < n; ++i) {
+        tl.x[i] = float(ox + L.trace.x[std::size_t(i)] * tl.cell);
+        tl.y[i] = float(oy + L.trace.y[std::size_t(i)] * tl.cell);
+        tl.parent[i] = L.trace.parent[std::size_t(i)];
+      }
+      out.traces.push_back(std::move(tl));
+    }
+  return out;
 }
 
 // ------------------------------------------------------------------------------------------------ Backend
 Backend::Backend(QObject* parent)
     : QObject(parent), terrain_(std::make_unique<TerrainSource>()), link_(std::make_unique<StandaloneLink>()),
-      debounce_(new QTimer(this)), watcher_(new QFutureWatcher<QByteArray>(this)) {
+      debounce_(new QTimer(this)), watcher_(new QFutureWatcher<PlanOutput>(this)), playTimer_(new QTimer(this)) {
   debounce_->setSingleShot(true);
   debounce_->setInterval(350);
-  connect(debounce_, &QTimer::timeout, this, &Backend::planNow);
-  connect(watcher_, &QFutureWatcher<QByteArray>::finished, this, [this] {
-    const QByteArray out = watcher_->result();
-    if (pending_) { pending_ = false; planNow(); return; }  // inputs changed while planning: this answer is stale
+  connect(debounce_, &QTimer::timeout, this, &Backend::startPlan);
+  playTimer_->setInterval(16);
+  connect(playTimer_, &QTimer::timeout, this, [this] {
+    const double total = playTotal();
+    // ~6 s for the whole search at 1x, whatever its size
+    playPos_ = std::min(total, playPos_ + total * (0.016 / 6.0) * playSpeed_);
+    if (playPos_ >= total) { playing_ = false; playTimer_->stop(); }
+    emit playbackChanged(); emit viewNeedsRedraw();
+  });
+  connect(watcher_, &QFutureWatcher<PlanOutput>::finished, this, [this] {
+    const PlanOutput out = watcher_->result();
+    if (pending_) { pending_ = false; startPlan(); return; }  // inputs changed while planning: this answer is stale
     QString err;
-    const RouteView rv = parseRoute(QJsonDocument::fromJson(out).object(), &err);
+    RouteView rv = parseRoute(QJsonDocument::fromJson(out.json).object(), &err);
+    rv.traces = out.traces; rv.planCellM = out.planCellM;
+    if (rv.valid) lastJson_ = out.json;
     if (!rv.valid) {
       route_ = RouteView(); emit routeChanged(); emit viewNeedsRedraw();
       setPlanState("error", "bad"); emit toast("Plan failed: " + err, true);
@@ -146,6 +187,7 @@ Backend::Backend(QObject* parent)
     }
     applyResult(rv);
     setPlanState(rv.ok ? QString("planned in %1 ms").arg(rv.planMs, 0, 'f', 0) : QString("REJECTED"), rv.ok ? "ok" : "bad");
+    if (searchVisible_ && hasTrace()) { playPos_ = 0; playing_ = true; playTimer_->start(); emit playbackChanged(); }
   });
 }
 
@@ -157,7 +199,15 @@ Backend::~Backend() {
 
 bool Backend::openTerrain(const QString& path, QString* err) {
   if (!terrain_->open(path, err)) return false;
-  emit terrainChanged();
+  // Sensible start so Plan works at once: the rover at the map centre, or the nearest cell with data if that is blank.
+  const double cx = terrain_->originX() + 0.5 * (terrain_->w() - 1) * terrain_->cell(), cy = terrain_->originY() + 0.5 * (terrain_->h() - 1) * terrain_->cell();
+  for (int r = 0; r < 400 && !hasRover_; ++r)
+    for (int k = 0; k < 8 && !hasRover_; ++k) {
+      const double a = k * 0.785398, d = r * 25 * terrain_->cell();
+      const double x = cx + d * std::cos(a), y = cy + d * std::sin(a);
+      if (terrain_->hasData(x, y)) { rover_ = {x, y}; hasRover_ = true; }
+    }
+  emit terrainChanged(); emit waypointsChanged();
   return true;
 }
 
@@ -209,10 +259,11 @@ void Backend::changed() {
 
 void Backend::addWaypoint(double x, double y) {
   if (!terrain_->contains(x, y)) { emit toast("That point is outside the map.", true); return; }
+  if (!terrain_->hasData(x, y)) { emit toast("No elevation data there (blank area of the map). Pick a point on the terrain.", true); return; }
   wps_.push_back({x, y}); changed();
 }
 void Backend::moveWaypoint(int i, double x, double y) {
-  if (i < 0 || i >= wps_.size() || !terrain_->contains(x, y)) return;
+  if (i < 0 || i >= wps_.size() || !terrain_->hasData(x, y)) return;
   wps_[i] = {x, y}; emit waypointsChanged(); emit viewNeedsRedraw();
 }
 void Backend::commitMove() { changed(); }
@@ -220,6 +271,7 @@ void Backend::removeWaypoint(int i) { if (i < 0 || i >= wps_.size()) return; wps
 void Backend::clearWaypoints() { wps_.clear(); route_ = RouteView(); emit routeChanged(); changed(); }
 void Backend::setRover(double x, double y) {
   if (!terrain_->contains(x, y)) { emit toast("That point is outside the map.", true); return; }
+  if (!terrain_->hasData(x, y)) { emit toast("No elevation data there (blank area of the map). Pick a point on the terrain.", true); return; }
   rover_ = {x, y}; hasRover_ = true; changed();
 }
 void Backend::addKeepout(double x0, double y0, double x1, double y1) { keeps_.push_back({x0, y0, x1, y1}); changed(); }
@@ -241,12 +293,20 @@ QByteArray Backend::buildRequest(bool& ok, QString& err) const {
   return QJsonDocument(q).toJson(QJsonDocument::Compact);
 }
 
+// User pressed "Plan now": always say what happened, never fail silently.
 void Backend::planNow() {
+  if (!hasRover_) { emit toast("Place the rover first: choose the Rover tool and click the map.", true); return; }
+  if (wps_.isEmpty()) { emit toast("Add at least one waypoint: choose the Waypoints tool and click the map.", true); return; }
+  startPlan();
+}
+
+void Backend::startPlan() {
   debounce_->stop();
   bool ok; QString err;
   const QByteArray req = buildRequest(ok, err);
-  if (!ok) { route_ = RouteView(); emit routeChanged(); emit viewNeedsRedraw(); setPlanState(wps_.isEmpty() ? "idle" : "idle - " + err, "idle"); return; }
+  if (!ok) { route_ = RouteView(); emit routeChanged(); emit viewNeedsRedraw(); setPlanState("idle", "idle"); return; }
   if (watcher_->isRunning()) { pending_ = true; return; }
+  playTimer_->stop(); playing_ = false;
   setPlanState("planning...", "warn");
   const QJsonObject q = QJsonDocument::fromJson(req).object();
   const TerrainSource* t = terrain_.get();
@@ -257,13 +317,15 @@ RouteView Backend::planBlocking() {
   bool ok; QString err;
   const QByteArray req = buildRequest(ok, err);
   if (!ok) { RouteView r; r.fatal = err; return r; }
-  RouteView rv = parseRoute(QJsonDocument::fromJson(runPlan(terrain_.get(), QJsonDocument::fromJson(req).object())).object(), &err);
-  if (rv.valid) applyResult(rv);
+  const PlanOutput out = runPlan(terrain_.get(), QJsonDocument::fromJson(req).object());
+  RouteView rv = parseRoute(QJsonDocument::fromJson(out.json).object(), &err);
+  rv.traces = out.traces; rv.planCellM = out.planCellM;
+  if (rv.valid) { lastJson_ = out.json; applyResult(rv); playPos_ = playTotal(); playing_ = false; }
   return rv;
 }
 
 void Backend::applyResult(const RouteView& rv) {
-  route_ = rv; hover_ = -1;
+  route_ = rv; hover_ = -1; ++serial_;
   emit routeChanged(); emit waypointsChanged(); emit viewNeedsRedraw();
 }
 
@@ -278,10 +340,8 @@ bool Backend::exportPlan(const QString& path) {
   if (!route_.valid) { emit toast("Nothing to export yet.", true); return false; }
   bool ok; QString err;
   const QByteArray req = buildRequest(ok, err);
-  // Re-plan synchronously so the file holds exactly what is on screen, then append the request that produced it.
-  QByteArray out = ok ? runPlan(terrain_.get(), QJsonDocument::fromJson(req).object()) : QByteArray();
-  if (out.isEmpty()) { emit toast("Export failed: " + err, true); return false; }
-  QJsonObject o = QJsonDocument::fromJson(out).object();
+  if (lastJson_.isEmpty()) { emit toast("Export failed: no plan on screen", true); return false; }
+  QJsonObject o = QJsonDocument::fromJson(lastJson_).object();  // exactly what is on screen
   if (ok) o["request"] = QJsonDocument::fromJson(req).object();
   QFile f(path);
   if (!f.open(QIODevice::WriteOnly)) { emit toast("Cannot write " + path + ": " + f.errorString(), true); return false; }
@@ -295,7 +355,8 @@ bool Backend::importPlan(const QString& path) {
   if (!f.open(QIODevice::ReadOnly)) { emit toast("Cannot read " + path, true); return false; }
   if (f.size() > 50'000'000) { emit toast("Import failed: file too large", true); return false; }
   QJsonParseError pe;
-  const QJsonDocument d = QJsonDocument::fromJson(f.readAll(), &pe);
+  const QByteArray raw = f.readAll();
+  const QJsonDocument d = QJsonDocument::fromJson(raw, &pe);
   if (d.isNull() || !d.isObject()) { emit toast("Import failed: " + pe.errorString(), true); return false; }
   QString err;
   const RouteView rv = parseRoute(d.object(), &err);
@@ -307,7 +368,9 @@ bool Backend::importPlan(const QString& path) {
   for (const QJsonValue& l : legs) { w.push_back(pt(l.toObject()["to"], &b)); if (!b) { emit toast("Import failed: malformed waypoint", true); return false; } }
   for (const QPointF& p : w) if (!terrain_->contains(p.x(), p.y())) { emit toast("Import failed: a waypoint is outside the loaded map", true); return false; }
   rover_ = from; hasRover_ = true; wps_ = w; mode_ = rv.mode; sunlight_ = rv.sun;
+  lastJson_ = raw;
   applyResult(rv);
+  playing_ = false; playTimer_->stop(); playPos_ = 0; emit playbackChanged();
   emit settingsChanged();
   setPlanState("imported (not re-planned)", "warn");
   emit toast("Imported " + path, false);
@@ -331,12 +394,21 @@ QVariantList Backend::waypoints() const {
   return l;
 }
 
+qint64 Backend::expandedTotal() const { qint64 n = 0; for (const LegView& L : route_.legs) n += L.expanded; return n; }
+
 QVariantMap Backend::summary() const {
   const RouteView& R = route_;
   if (!R.valid) return {};
+  bool anyOk = false;
+  for (const LegView& L : R.legs) anyOk = anyOk || L.ok;
+  if (!anyOk)  // nothing was planned: show dashes, not misleading zeros
+    return {{"ok", false}, {"distance", QString::fromUtf8("\u2014")}, {"time", QString::fromUtf8("\u2014")}, {"endWh", QString::fromUtf8("\u2014")},
+            {"minWh", QString::fromUtf8("\u2014")}, {"low", false}, {"nearFloor", false}, {"mode", R.mode + (R.sun ? " + sunlight" : "")},
+            {"planMs", QString::number(R.planMs, 'f', 0) + " ms"}, {"expanded", QLocale().toString(expandedTotal())}, {"cell", QString()}};
   return {{"ok", R.ok}, {"distance", fmtDist(R.dist)}, {"time", fmtTime(R.time)}, {"endWh", QString::number(R.endWh, 'f', 1) + " Wh"},
           {"minWh", QString::number(R.minWh, 'f', 1) + " Wh"}, {"low", R.minWh < R.floorWh}, {"mode", R.mode + (R.sun ? " + sunlight" : "")},
-          {"planMs", QString::number(R.planMs, 'f', 0) + " ms"}, {"nearFloor", R.minWh < R.floorWh + 20}};
+          {"planMs", QString::number(R.planMs, 'f', 0) + " ms"}, {"nearFloor", R.minWh < R.floorWh + 20},
+          {"expanded", QLocale().toString(expandedTotal())}, {"cell", R.planCellM > 6.0 ? QString::number(R.planCellM, 'f', 0) + " m" : QString()}};
 }
 QVariantList Backend::legs() const {
   QVariantList l;
@@ -345,7 +417,7 @@ QVariantList Backend::legs() const {
     l.push_back(QVariantMap{{"index", i + 1}, {"ok", L.ok}, {"dist", L.ok ? fmtDist(L.dist) : QString()}, {"time", L.ok ? fmtTime(L.time) : QString()},
                             {"slope", L.ok ? QString::number(L.maxSlope, 'f', 1) + QString::fromUtf8("°") : QString()},
                             {"battery", L.ok ? QString("%1 > %2").arg(L.batStart, 0, 'f', 0).arg(L.batEnd, 0, 'f', 0) : QString()},
-                            {"plan", QString::number(L.planMs, 'f', 0) + " ms"}, {"reject", L.reject}, {"message", L.message}});
+                            {"plan", QString::number(L.planMs, 'f', 0) + " ms"}, {"nodes", QLocale().toString(L.expanded)}, {"reject", L.reject}, {"message", L.message}});
   }
   return l;
 }
@@ -359,4 +431,58 @@ QString Backend::alerts() const {
   for (int i = 0; i < R.legs.size(); ++i)
     if (R.legs[i].ok && R.legs[i].curvViolations > 0) a << QString("Leg %1: %2 corner(s) tighter than the minimum turn radius.").arg(i + 1).arg(R.legs[i].curvViolations);
   return a.join(" ");
+}
+
+// ------------------------------------------------------------------------------------------------ search replay
+double Backend::playTotal() const {
+  double n = 0;
+  for (const TraceLeg& t : route_.traces) n += t.x.size();
+  return n;
+}
+void Backend::setSearchVisible(bool v) {
+  searchVisible_ = v;
+  if (!v) { playing_ = false; playTimer_->stop(); playPos_ = playTotal(); }
+  emit playbackChanged(); emit viewNeedsRedraw();
+}
+void Backend::setPlayPos(double v) {
+  playPos_ = std::min(playTotal(), std::max(0.0, v));
+  if (playing_ && playPos_ >= playTotal()) { playing_ = false; playTimer_->stop(); }
+  emit playbackChanged(); emit viewNeedsRedraw();
+}
+void Backend::setPlaySpeed(double v) { playSpeed_ = std::min(64.0, std::max(0.1, v)); emit playbackChanged(); }
+void Backend::togglePlay() {
+  if (playing_) { playing_ = false; playTimer_->stop(); }
+  else if (hasTrace()) { if (playPos_ >= playTotal()) playPos_ = 0; searchVisible_ = true; playing_ = true; playTimer_->start(); }
+  emit playbackChanged(); emit viewNeedsRedraw();
+}
+void Backend::restartSearch() { if (!hasTrace()) return; searchVisible_ = true; playPos_ = 0; playing_ = true; playTimer_->start(); emit playbackChanged(); emit viewNeedsRedraw(); }
+void Backend::skipSearch() { playing_ = false; playTimer_->stop(); playPos_ = playTotal(); emit playbackChanged(); emit viewNeedsRedraw(); }
+
+int Backend::traceShown(int leg) const {
+  if (leg < 0 || leg >= route_.traces.size()) return 0;
+  double off = 0;
+  for (int i = 0; i < leg; ++i) off += route_.traces[i].x.size();
+  return int(std::min<double>(route_.traces[leg].x.size(), std::max(0.0, playPos_ - off)));
+}
+bool Backend::legSearchDone(int leg) const {
+  if (!searchVisible_ || route_.traces.isEmpty()) return true;  // replay off or no trace: show results straight away
+  if (leg < 0 || leg >= route_.traces.size()) return true;
+  return traceShown(leg) >= route_.traces[leg].x.size();
+}
+int Backend::activeLeg() const {  // first leg whose search has not finished replaying; -1 when all are done
+  if (!searchVisible_) return -1;
+  for (int i = 0; i < route_.traces.size(); ++i)
+    if (traceShown(i) < route_.traces[i].x.size()) return i;
+  return -1;
+}
+QString Backend::traceInfo() const {
+  if (!route_.valid || route_.traces.isEmpty()) return {};
+  qint64 total = 0; bool trunc = false;
+  for (const TraceLeg& t : route_.traces) { total += t.expanded; trunc = trunc || t.truncated; }
+  QString s = QString("%1 nodes expanded").arg(QLocale().toString(total));
+  if (trunc) s += " (replay shows the first part)";
+  const int a = activeLeg();
+  if (searchVisible_ && a >= 0 && playPos_ < playTotal()) s = QString("Searching leg %1 of %2 - ").arg(a + 1).arg(route_.traces.size()) + s;
+  if (route_.planCellM > 0) s += QString(" | planning cell %1 m").arg(route_.planCellM, 0, 'f', route_.planCellM < 10 ? 0 : 0);
+  return s;
 }

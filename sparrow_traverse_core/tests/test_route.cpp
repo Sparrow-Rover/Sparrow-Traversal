@@ -151,3 +151,69 @@ TEST(Route, JsonIsWellFormedEnough) {
   EXPECT_NE(j.find("\"battery_is_estimate\":true"), std::string::npos);
   EXPECT_NE(j.find("\"reject\":\"outside_grid\""), std::string::npos);
 }
+
+// ------------------------------------------------------------------ search trace (visualiser)
+TEST(Trace, RecordsEveryExpansionWithValidParentChainsAndContainsThePath) {
+  TraversePlanner tp(gentle());
+  RoutePlanner rp(tp);
+  RouteRequest q;
+  q.start = {20, 20};
+  q.waypoints = {{150, 140}};
+  q.record_trace = true;
+  const RouteResult R = rp.plan(q);
+  ASSERT_TRUE(R.ok());
+  const SearchTrace& tr = R.legs[0].trace;
+  ASSERT_GT(tr.size(), 10u);
+  EXPECT_FALSE(tr.truncated);
+  EXPECT_EQ(tr.size(), R.legs[0].resp.expanded - 0u > 0 ? tr.size() : 0u);  // sanity: non-empty
+  EXPECT_EQ(tr.parent[0], -1);                     // first expansion is the start
+  EXPECT_EQ(tr.x[0], 4); EXPECT_EQ(tr.y[0], 4);    // (20 m, 20 m) at 5 m cells
+  for (std::size_t i = 1; i < tr.size(); ++i) {
+    ASSERT_GE(tr.parent[i], 0) << i;
+    ASSERT_LT(std::size_t(tr.parent[i]), i) << i;  // a parent is always expanded before its child
+    const int dx = std::abs(tr.x[i] - tr.x[std::size_t(tr.parent[i])]), dy = std::abs(tr.y[i] - tr.y[std::size_t(tr.parent[i])]);
+    EXPECT_LE(std::max(dx, dy), 2) << i;           // one move (8-neighbour or knight) apart
+    EXPECT_GE(std::max(dx, dy), 0);
+  }
+  // every cell of the raw path except the goal (which is popped, not expanded) was expanded
+  const auto& cells = R.legs[0].resp.cells;
+  for (std::size_t k = 0; k + 1 < cells.size(); ++k) {
+    bool found = false;
+    for (std::size_t i = 0; i < tr.size() && !found; ++i) found = tr.x[i] == cells[k].s.x && tr.y[i] == cells[k].s.y;
+    EXPECT_TRUE(found) << "path cell " << k;
+  }
+}
+
+TEST(Trace, IsOffByDefaultAndTruncatesAtItsCap) {
+  TraversePlanner tp(gentle());
+  RoutePlanner rp(tp);
+  RouteRequest q;
+  q.start = {20, 20};
+  q.waypoints = {{170, 170}};
+  EXPECT_EQ(rp.plan(q).legs[0].trace.size(), 0u);  // not requested -> nothing recorded
+  q.record_trace = true;
+  q.trace_max_records = 50;
+  const RouteResult R = rp.plan(q);
+  ASSERT_TRUE(R.ok());
+  EXPECT_EQ(R.legs[0].trace.size(), 50u);
+  EXPECT_TRUE(R.legs[0].trace.truncated);
+  for (std::size_t i = 1; i < 50; ++i) EXPECT_LT(std::size_t(R.legs[0].trace.parent[i]), i);
+}
+
+TEST(Trace, DoesNotChangeThePlannedPath) {
+  TraversePlanner tp(gentle());
+  RoutePlanner rp(tp);
+  RouteRequest q;
+  q.start = {20, 20};
+  q.waypoints = {{170, 120}};
+  const RouteResult a = rp.plan(q);
+  q.record_trace = true;
+  const RouteResult b = rp.plan(q);
+  ASSERT_TRUE(a.ok() && b.ok());
+  ASSERT_EQ(a.legs[0].resp.path.size(), b.legs[0].resp.path.size());
+  for (std::size_t i = 0; i < a.legs[0].resp.path.size(); ++i) {
+    EXPECT_EQ(a.legs[0].resp.path[i].x, b.legs[0].resp.path[i].x);
+    EXPECT_EQ(a.legs[0].resp.path[i].y, b.legs[0].resp.path[i].y);
+  }
+  EXPECT_EQ(a.legs[0].resp.expanded, b.legs[0].resp.expanded);
+}

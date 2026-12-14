@@ -47,3 +47,11 @@ TBD placeholder to be set from Orin measurements). A route too large for the win
 - **Sunlight dithering** (see PROJECT_MEMORY.md) is unresolved: sunlight plans may be rejected as curvature violations.
 - Shading at coarse zoom levels uses averaged heights, so its slope overlay is approximate.
 - Telemetry plots, logging/replay, geofence editing and checklists are not built.
+
+## Update: full GeoTIFF map, search replay, new UI
+
+- **Whole map.** `tools/geotiff_to_spgrid.py` streams the 40000x40000 LOLA GeoTIFF (own zlib + float-predictor decoder, numpy + tifffile for tags only) into SPGRID01. `ldem` is already in metres. Run: `python tools/geotiff_to_spgrid.py geotiffs/ldem_87s_5mpp.tif geotiffs/ldem_87s_5mpp.spgrid`. The app memory-maps the 6.4 GB file and builds a box-averaged overview pyramid in the background (measured ~27 s with the file cached; cold-disk time not measured).
+- **Planning window.** Route bounding box + margin; if over 1536x1536 cells (TBD placeholder cap) it is block-averaged by a power of 2. No-data cells are dilated by 2 and treated as keep-out.
+- **Search replay.** The planner can record every expanded node (opt-in, zero cost when off). The map replays the search (purple to yellow by expansion order, white current branch) before each leg's final path is drawn.
+- **Real-terrain finding (informational).** On 40 random 0.6-2 km legs near the pole: Fastest 17 ok; Safest almost all unreachable under the 16/12 deg limits on 5 m data. `smoothed_path_invalid` is genuine roughness.
+- Stop request is NOT SENT in standalone mode (no ROS link yet). The 25 vs 30 deg slope requirement is still unresolved.

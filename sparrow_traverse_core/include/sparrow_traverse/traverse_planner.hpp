@@ -85,6 +85,7 @@ struct TraverseRequest {
   Mode mode = Mode::Fastest;
   bool sunlight_only = false;       // force the shadow constraint on even if the config default is off
   double battery_wh = -1.0;         // current state of charge; < 0 = use the model's initial value
+  SearchTrace* trace = nullptr;     // optional: filled with the search that produced the returned path (visualisation)
 };
 
 struct TraverseResponse {
@@ -230,6 +231,7 @@ class TraversePlanner {
     opt.use_heuristic = cfg.search.use_heuristic;
     opt.max_expansions = cfg.search.max_expansions;
     opt.battery_eps = battery_eps_;
+    opt.trace = q.trace;  // cleared by planSpaceTime at the start of each attempt, so the last attempt's search remains
 
     TraverseConfig work = cfg;
     std::unique_ptr<DemEnvironment> retryEnv;

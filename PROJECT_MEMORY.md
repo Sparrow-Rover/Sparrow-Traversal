@@ -85,3 +85,8 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 - Stop button = REQUEST only; real stop stays on the Teensy. Browser prototype was deleted (never run in a browser).
 - Qt's `slots` keyword macro collided with a variable in core; renamed to `nslots`.
 - Bug found: MapViewItem must wait for its in-flight render before the mapped terrain is freed (fixed, test passes under ASan).
+
+## Step 7 update (full map, replay, UI)
+- Converter `tools/geotiff_to_spgrid.py` (partial step 10; uses tifffile, not rasterio; no synthetic-GeoTIFF test yet).
+- Search trace in core (`SearchTrace`), replay in Qt app, planning-window decimation, no-data keep-out.
+- Open: sunlight dithering decision (charge max(t, slots*3 s) per move recommended); steps 8-10; ROS link.

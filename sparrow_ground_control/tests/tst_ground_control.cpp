@@ -164,16 +164,112 @@ class GroundControlTests : public QObject {
     QCOMPARE(toast.count(), 1);
     QVERIFY(toast.at(0).at(1).toBool());
   }
-  void routeTooLargeForWindowIsAnError() {
+  void longRouteIsPlannedOnACoarserGrid() {
     QTemporaryDir d;
     Backend b; QString err;
-    // 2400 x 2400 cells with a corner-to-corner route needs more than the 1536^2 planning-window cap
+    // 2400 x 2400 cells (12 km). A 5 km-span route plus its 30% margin needs more than the planner's 1536^2-cell
+    // window at 5 m, so it is planned block-averaged by 2. (A corner-to-corner 17 km route would need more than 330 Wh.)
     QVERIFY2(b.openTerrain(makeGrid(d, 2400, 5.0, false), &err), qPrintable(err));
     b.setAutoPlan(false);
-    b.setRover(20, 20); b.addWaypoint(11900, 11900);
+    b.setRover(3500, 3500); b.addWaypoint(8500, 8500);
     const RouteView r = b.planBlocking();
-    QVERIFY(!r.valid);
-    QVERIFY2(r.fatal.contains("planning window"), qPrintable(r.fatal));
+    QVERIFY2(r.valid, qPrintable(r.fatal));
+    QCOMPARE(r.planCellM, 10.0);  // block-averaged by 2
+    QVERIFY(r.ok);
+    QVERIFY(r.dist > 7000 && r.dist < 9000);  // ~ the 7.1 km diagonal
+    QVERIFY(b.summary().value("cell").toString().contains("10"));
+    QVERIFY(qAbs(b.route().legs[0].path.first().x() - 3500) < 60 && qAbs(b.route().legs[0].path.last().x() - 8500) < 60);  // map-frame coordinates preserved
+  }
+  void shortRouteKeepsFullResolution() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 400, 5.0, false), &err), qPrintable(err));
+    b.setAutoPlan(false);
+    b.setRover(100, 100); b.addWaypoint(900, 700);
+    const RouteView r = b.planBlocking();
+    QVERIFY(r.valid && r.ok);
+    QCOMPARE(r.planCellM, 5.0);
+  }
+  void planNowSaysWhyWhenItCannotRun() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 64, 5.0, false), &err), qPrintable(err));
+    b.setAutoPlan(false);
+    QSignalSpy toast(&b, &Backend::toast);
+    QVERIFY(b.hasRover());           // a default rover exists, so Plan works straight away
+    b.planNow();                     // ...but there are no waypoints yet
+    QCOMPARE(toast.count(), 1);
+    QVERIFY(toast.at(0).at(0).toString().contains("waypoint"));
+    QVERIFY(toast.at(0).at(1).toBool());
+  }
+  void defaultRoverIsOnTheMapWithData() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 64), &err), qPrintable(err));
+    QVERIFY(b.hasRover());
+    QVERIFY(b.terrain().hasData(b.rover().x(), b.rover().y()));
+  }
+  void searchTraceIsRecordedAndReplayPositionsWork() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    b.setAutoPlan(false);
+    b.setRover(50, 50); b.addWaypoint(300, 300); b.addWaypoint(500, 150);
+    const RouteView r = b.planBlocking();
+    QVERIFY(r.ok);
+    QCOMPARE(r.traces.size(), 2);
+    for (const TraceLeg& t : r.traces) {
+      QVERIFY(t.x.size() > 10); QCOMPARE(t.x.size(), t.y.size()); QCOMPARE(t.x.size(), t.parent.size());
+      QCOMPARE(t.parent[0], -1);
+      for (int i = 1; i < t.parent.size(); ++i) QVERIFY(t.parent[i] >= 0 && t.parent[i] < i);
+      for (int i = 0; i < t.x.size(); ++i) QVERIFY(b.terrain().contains(t.x[i], t.y[i]));
+    }
+    QVERIFY(b.hasTrace());
+    QCOMPARE(b.playPos(), b.playTotal());         // planBlocking leaves the replay finished
+    QCOMPARE(b.activeLeg(), -1);
+    b.setPlayPos(0);
+    QCOMPARE(b.traceShown(0), 0); QCOMPARE(b.activeLeg(), 0);
+    QVERIFY(!b.legSearchDone(0));                 // final path hidden until its search has been shown
+    b.setPlayPos(r.traces[0].x.size());
+    QVERIFY(b.legSearchDone(0)); QVERIFY(!b.legSearchDone(1)); QCOMPARE(b.activeLeg(), 1);
+    b.setPlayPos(r.traces[0].x.size() + 5);
+    QCOMPARE(b.traceShown(1), 5);
+    b.skipSearch();
+    QCOMPARE(b.activeLeg(), -1); QVERIFY(b.legSearchDone(1));
+    b.setSearchVisible(false);
+    QVERIFY(b.legSearchDone(0));                  // replay off: results are always shown
+    QVERIFY(b.traceInfo().contains("nodes expanded"));
+  }
+  void noDataCellsAreRefusedRenderedAndAvoided() {
+    QTemporaryDir d;
+    // a grid with a no-data (NaN) block in the middle
+    sparrow::TerrainParams p; p.w = p.h = 128; p.cell = 5.0; p.seed = 7; p.noise_amp_m = 3.0; p.ridge = false; p.n_craters = 0;
+    sparrow::HeightGrid g = sparrow::generateTerrain(p);
+    for (int y = 40; y < 90; ++y) for (int x = 55; x < 75; ++x) g.z[g.idx(x, y)] = std::numeric_limits<float>::quiet_NaN();
+    const QString path = d.filePath("nan.spgrid"); std::string e2;
+    QVERIFY(sparrow::writeGridFile(path.toStdString(), g, &e2));
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(path, &err), qPrintable(err));
+    b.setAutoPlan(false);
+    QVERIFY(!b.terrain().hasData(65 * 5.0, 60 * 5.0));
+    QVERIFY(b.terrain().hasData(20 * 5.0, 20 * 5.0));
+    QVERIFY(std::isnan(b.terrain().elevation(65 * 5.0, 60 * 5.0)));
+    QSignalSpy toast(&b, &Backend::toast);
+    b.addWaypoint(65 * 5.0, 60 * 5.0);            // on the blank area
+    QCOMPARE(b.wps().size(), 0);
+    QVERIFY(toast.count() == 1 && toast.at(0).at(0).toString().contains("No elevation data"));
+    // overviews ignore NaN and rendering shows the hole without crashing
+    QVERIFY(b.terrain().buildOverviews());
+    QVERIFY(b.terrain().hasNoData());
+    QVERIFY(std::isfinite(b.terrain().zMin()) && std::isfinite(b.terrain().zMax()));
+    const QImage img = b.terrain().render(b.terrain().fit(400, 400), 400, 400, 25);
+    QVERIFY(!img.isNull());
+    // a route across the hole must go around it, never through
+    b.setRover(20 * 5.0, 60 * 5.0); b.addWaypoint(110 * 5.0, 60 * 5.0);
+    const RouteView r = b.planBlocking();
+    QVERIFY2(r.valid && r.ok, qPrintable(r.fatal + (r.legs.isEmpty() ? "" : r.legs[0].message)));
+    for (const QPointF& q : r.legs[0].path) QVERIFY(!(q.x() > 55 * 5.0 && q.x() < 75 * 5.0 && q.y() > 40 * 5.0 && q.y() < 90 * 5.0));  // never inside the hole itself
+    QVERIFY(r.dist > 450 + 40);                   // longer than the 450 m straight line
   }
   void exportImportRoundTrip() {
     QTemporaryDir d;
@@ -285,6 +381,37 @@ class GroundControlTests : public QObject {
     QVERIFY(toast.count() >= 1 || b.wps().size() == 1);
     m.zoomBy(2.0);
     QVERIFY(m.view().s > v0.s * 1.9);
+  }
+  void realTerrainPlanningStatistics() {  // manual: SPARROW_BIG_GRID=<real map>; prints how the planner behaves on real data
+    const QString path = qEnvironmentVariable("SPARROW_BIG_GRID");
+    if (path.isEmpty()) QSKIP("set SPARROW_BIG_GRID");
+    TerrainSource t; QString err;
+    QVERIFY2(t.open(path, &err), qPrintable(err));
+    const double cx = t.originX() + t.widthM() / 2, cy = t.originY() + t.heightM() / 2;
+    for (const char* mode : {"fastest", "safest"}) {
+      QMap<QString, int> tally; double ms = 0, maxMs = 0; int n = 0; qint64 exp = 0;
+      unsigned seed = 12345;
+      auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / double(1 << 24); };
+      for (int i = 0; i < 40; ++i) {
+        const double ax = cx + (rnd() - 0.5) * 6000, ay = cy + (rnd() - 0.5) * 6000;
+        const double ang = rnd() * 6.2832, d = 600 + rnd() * 1400;
+        const double bx = ax + d * std::cos(ang), by = ay + d * std::sin(ang);
+        if (!t.hasData(ax, ay) || !t.hasData(bx, by)) continue;
+        QJsonArray wp; wp.push_back(QJsonArray{bx, by});  // (QJsonArray{QJsonArray{..}} would copy-construct, not nest)
+        QJsonObject q{{"start", QJsonArray{ax, ay}}, {"waypoints", wp}, {"mode", mode}, {"sunlight", false},
+                      {"battery_wh", 330.0}, {"keepout", QJsonArray()}, {"climb_deg", 25.0}, {"cross_deg", 25.0}};
+        if (QString(mode) == "safest") { q["climb_deg"] = 16.0; q["cross_deg"] = 12.0; }
+        const PlanOutput o = Backend::runPlan(&t, q, false);
+        const RouteView r = parseRoute(QJsonDocument::fromJson(o.json).object());
+        ++n;
+        if (!r.valid) { tally["fatal: " + r.fatal.left(40)]++; continue; }
+        tally[r.ok ? "ok" : r.legs[0].reject]++;
+        ms += r.planMs; maxMs = std::max(maxMs, r.planMs); exp += r.legs[0].expanded;
+      }
+      qInfo("[%s] %d random 0.6-2 km legs near the pole: %s | mean %.0f ms, max %.0f ms, mean expanded %lld", mode, n,
+            qPrintable(QStringList([&]{ QStringList l; for (auto it = tally.begin(); it != tally.end(); ++it) l << QString("%1=%2").arg(it.key()).arg(it.value()); return l; }()).join(", ")),
+            n ? ms / n : 0, maxMs, n ? (long long)(exp / n) : 0LL);
+    }
   }
   void bigGridOpensAndRendersQuickly() {  // manual scale check: SPARROW_BIG_GRID=/path/to/large.spgrid
     const QString path = qEnvironmentVariable("SPARROW_BIG_GRID");

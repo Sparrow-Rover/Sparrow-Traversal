@@ -21,9 +21,27 @@ struct LegView {
   QVector<QPointF> path;
   double dist = 0, time = 0, maxSlope = 0, batStart = 0, batEnd = 0, batMin = 0, planMs = 0;
   int curvViolations = 0;
+  qint64 expanded = 0;
 };
+// What the search did on one leg, for the replay: every expanded cell (world metres) in order, plus parent links.
+struct TraceLeg {
+  QVector<float> x, y;
+  QVector<qint32> parent;   // index into x/y of the node this one was reached from; -1 = start
+  bool truncated = false;   // the recorder hit its cap; later expansions are not shown
+  qint64 expanded = 0;      // true expansion count (can exceed x.size() when truncated)
+  double cell = 5.0;        // planner cell size in metres (for drawing)
+};
+struct PlanOutput {
+  QByteArray json;
+  QVector<TraceLeg> traces;
+  double planCellM = 0;
+  int decimation = 1;
+};
+
 struct RouteView {
   bool valid = false, ok = false, sun = false;
+  double planCellM = 0;
+  QVector<TraceLeg> traces;
   int failedLeg = -1;
   QString mode;
   double dist = 0, time = 0, endWh = 0, minWh = 0, floorWh = 0, capWh = 0, planMs = 0;
@@ -59,10 +77,19 @@ class Backend : public QObject {
   Q_PROPERTY(bool terrainReady READ terrainReady NOTIFY terrainChanged)
   Q_PROPERTY(double overviewProgress READ overviewProgress NOTIFY terrainChanged)
   Q_PROPERTY(QString terrainInfo READ terrainInfo NOTIFY terrainChanged)
+  Q_PROPERTY(bool searchVisible READ searchVisible WRITE setSearchVisible NOTIFY playbackChanged)
+  Q_PROPERTY(bool playing READ playing NOTIFY playbackChanged)
+  Q_PROPERTY(double playPos READ playPos WRITE setPlayPos NOTIFY playbackChanged)
+  Q_PROPERTY(double playTotal READ playTotal NOTIFY playbackChanged)
+  Q_PROPERTY(double playSpeed READ playSpeed WRITE setPlaySpeed NOTIFY playbackChanged)
+  Q_PROPERTY(bool hasTrace READ hasTrace NOTIFY playbackChanged)
+  Q_PROPERTY(QString traceInfo READ traceInfo NOTIFY playbackChanged)
   Q_PROPERTY(bool hasRover READ hasRover NOTIFY waypointsChanged)
   Q_PROPERTY(QString roverText READ roverText NOTIFY waypointsChanged)
 
  public:
+  // The planning worker: pure function of (terrain, request). Public so tests and tools can call it directly.
+  static PlanOutput runPlan(const TerrainSource* t, const QJsonObject& req, bool recordTrace = true);
   explicit Backend(QObject* parent = nullptr);
   ~Backend() override;
 
@@ -85,6 +112,7 @@ class Backend : public QObject {
   QString linkText() const;
   bool linkConnected() const { return link_ && link_->connected(); }
   QVariantMap summary() const;
+  qint64 expandedTotal() const;
   QVariantList legs() const;
   QVariantList waypoints() const;
   QString alerts() const;
@@ -94,6 +122,16 @@ class Backend : public QObject {
   QString terrainInfo() const;
   bool hasRover() const { return hasRover_; }
   QString roverText() const;
+  bool searchVisible() const { return searchVisible_; }
+  bool playing() const { return playing_; }
+  double playPos() const { return playPos_; }
+  double playTotal() const;
+  double playSpeed() const { return playSpeed_; }
+  bool hasTrace() const { return route_.valid && playTotal() > 0; }
+  QString traceInfo() const;
+  void setSearchVisible(bool v);
+  void setPlayPos(double v);
+  void setPlaySpeed(double v);
   void setMode(const QString& m);
   void setSunlight(bool v);
   void setBatteryWh(double v);
@@ -109,7 +147,12 @@ class Backend : public QObject {
   QPointF rover() const { return rover_; }
   const QVector<QVector<double>>& keepouts() const { return keeps_; }
   int hoverSample() const { return hover_; }
+  int routeSerial() const { return serial_; }
   double steepLimitDeg() const { return climbDeg_; }
+  // replay: per-leg slice of the trace that is currently visible, and whether each leg's search has finished
+  int traceShown(int leg) const;  // number of recorded expansions of `leg` visible at the current play position
+  bool legSearchDone(int leg) const;
+  int activeLeg() const;          // leg whose search is currently replaying, -1 if none
   int failedLeg() const { return route_.valid && !route_.ok ? route_.failedLeg : -1; }
 
   // synchronous planning for tests / CLI (same code path as the worker)
@@ -132,6 +175,9 @@ class Backend : public QObject {
   QString fmtDist(double m) const;
   QString fmtTime(double s) const;
   void startOverviews();
+  void togglePlay();
+  void restartSearch();
+  void skipSearch();
 
  signals:
   void settingsChanged();
@@ -142,12 +188,13 @@ class Backend : public QObject {
   void waypointsChanged();
   void terrainChanged();
   void viewNeedsRedraw();
+  void playbackChanged();
   void toast(const QString& message, bool bad);
 
  private:
   struct Job;
   QByteArray buildRequest(bool& ok, QString& err) const;
-  static QByteArray runPlan(const TerrainSource* t, const QJsonObject& req);
+  void startPlan();
   void changed();
   void setPlanState(const QString& s, const QString& kind);
   void applyResult(const RouteView& rv);
@@ -165,9 +212,14 @@ class Backend : public QObject {
   QVector<QVector<double>> keeps_;
   RouteView route_;
   int hover_ = -1;
+  int serial_ = 0;
+  QByteArray lastJson_;
   QString planState_ = "idle", planKind_ = "idle";
   QTimer* debounce_;
-  QFutureWatcher<QByteArray>* watcher_;
+  QFutureWatcher<PlanOutput>* watcher_;
+  QTimer* playTimer_;
+  bool searchVisible_ = true, playing_ = false;
+  double playPos_ = 0, playSpeed_ = 1.0;
   int seq_ = 0, runningSeq_ = 0;
   bool pending_ = false;
   std::atomic<double> progress_{0};

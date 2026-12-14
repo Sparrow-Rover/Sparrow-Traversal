@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 QuickDialogs2 Concurrent Test)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 QuickDialogs2 QuickShapes Concurrent Test)
 
 # The planner is the same header-only C++ the rover runs; link it directly (no server, no JSON hop to plan).
 set(SPARROW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -20,11 +20,13 @@ target_link_libraries(gc_lib PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent sparrow_t
 target_compile_options(gc_lib PRIVATE -Wall -Wextra -Wno-sign-conversion)
 
 qt_add_executable(sparrow_ground_control src/main.cpp)
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(sparrow_ground_control
   URI SparrowGC VERSION 1.0
-  QML_FILES qml/Main.qml
+  QML_FILES qml/Main.qml qml/Theme.qml qml/Icon.qml qml/Card.qml qml/Seg.qml qml/Toggle.qml qml/NumberField.qml
+            qml/IconBtn.qml qml/Btn.qml qml/StatTile.qml qml/Badge.qml
   SOURCES src/map_view.cpp src/map_view.h src/chart_item.cpp src/chart_item.h)
-target_link_libraries(sparrow_ground_control PRIVATE gc_lib Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 Qt6::Qml)
+target_link_libraries(sparrow_ground_control PRIVATE gc_lib Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 Qt6::QuickShapes Qt6::Qml)
 target_compile_options(sparrow_ground_control PRIVATE -Wall -Wextra -Wno-sign-conversion)
 
 enable_testing()

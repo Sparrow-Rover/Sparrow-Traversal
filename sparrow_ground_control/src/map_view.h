@@ -3,6 +3,7 @@
 #pragma once
 #include <QFutureWatcher>
 #include <QImage>
+#include <QPainter>
 #include <QQuickPaintedItem>
 #include <QtQml/qqmlregistration.h>
 #include "backend.h"
@@ -41,6 +42,13 @@ class MapViewItem : public QQuickPaintedItem {
   void requestRender();
   void startRender();
   void describe(const QPointF& screen);
+  void drawSearch(QPainter* p);
+  void drawScaleBar(QPainter* p);
+  // incremental cache of the search replay (points are plotted once; only re-plotted when the view or route changes)
+  QImage explImg_;
+  MapView explView_;
+  int explSerial_ = -1;
+  QVector<int> explCount_;
 
   Backend* b_ = nullptr;
   MapView v_;

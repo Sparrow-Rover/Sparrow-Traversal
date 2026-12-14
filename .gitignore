@@ -6,3 +6,6 @@ build/
 **/build/
 .venv/
 __pycache__/
+build-gc/
+build-*/
+.vscode/

@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QString>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -36,7 +37,8 @@ class TerrainSource {
   double zMin() const { return zmin_; }
   double zMax() const { return zmax_; }
   bool contains(double x, double y) const;
-  double elevation(double x, double y) const;   // bilinear on the base grid, metres
+  double elevation(double x, double y) const;   // bilinear on the base grid, metres; NaN over no-data
+  bool hasData(double x, double y) const;       // inside the grid AND not a no-data (NaN) cell
   double slopeDeg(double x, double y) const;    // central-difference on the base grid
   double widthM() const { return w_ * cell_; }
   double heightM() const { return h_ * cell_; }
@@ -48,7 +50,15 @@ class TerrainSource {
 
   // Copy a window [x0,x1)x[y0,y1) of base cells into a planner grid (origin carried over, so map-frame coordinates
   // stay valid). Returns false if the window is empty.
-  bool crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& out) const;
+  // If `nodata` is given it receives a mask (1 = unusable) of the no-data cells dilated by 2 cells (the gradient
+  // stencil), and no-data heights in `out` are filled with the window's mean valid height so nothing NaN reaches the
+  // planner. The caller must treat masked cells as keep-out.
+  bool crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& out, std::vector<std::uint8_t>* nodata = nullptr) const;
+  // Same, but block-averaged by `factor` (planner cell = factor * cell). Cell (i,j) covers base cells
+  // [x0 + i*factor, x0 + (i+1)*factor); origin is the centre of the first block. A block that is mostly no-data
+  // (> 50% NaN) is masked. Used for long routes that would not fit the planner at full resolution.
+  bool cropDecimated(int x0, int y0, int x1, int y1, int factor, sparrow::HeightGrid& out, std::vector<std::uint8_t>* nodata = nullptr) const;
+  bool hasNoData() const { return hasNoData_; }
   int levelCount() const { return int(levels_.size()); }
   int levelFactor(int i) const { return levels_[std::size_t(i)].f; }
 
@@ -62,6 +72,7 @@ class TerrainSource {
   const float* z_ = nullptr;
   int w_ = 0, h_ = 0;
   double cell_ = 1, ox_ = 0, oy_ = 0, zmin_ = 0, zmax_ = 1;
+  bool hasNoData_ = false;
   std::vector<Level> levels_;
   std::atomic<bool> ready_{false};
 };

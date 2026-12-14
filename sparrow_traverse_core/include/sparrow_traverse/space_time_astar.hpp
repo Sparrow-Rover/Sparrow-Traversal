@@ -60,7 +60,20 @@ inline const char* toString(SearchStatus s) {
   return "?";
 }
 
+// Opt-in record of the search, for visualisation (off by default: no cost when SearchOptions::trace is null).
+// One entry per EXPANDED node, in expansion order. A cell can appear more than once (different time / battery labels).
+struct SearchTrace {
+  std::size_t max_records = 600000;  // recording stops here (truncated = true); memory bound ~12 bytes per record
+  bool truncated = false;
+  std::vector<std::int32_t> x, y;    // cell of each expansion
+  std::vector<std::int32_t> parent;  // index (into these arrays) of the node it was reached from; -1 = start
+  std::vector<std::int32_t> rec_of_pool;  // internal: search-pool index -> record index
+  void clear() { truncated = false; x.clear(); y.clear(); parent.clear(); rec_of_pool.clear(); }
+  std::size_t size() const { return x.size(); }
+};
+
 struct SearchOptions {
+  SearchTrace* trace = nullptr;    // optional: record every expansion (visualisation / debugging)
   bool use_heuristic = true;       // false => Dijkstra
   std::size_t max_expansions = 0;  // 0 = unlimited
   // Battery dominance tolerance (Wh). 0 = exact Pareto labels (optimal, but the label count can explode when
@@ -151,6 +164,7 @@ inline SearchResult planSpaceTime(const IEnvironment& env, int sx, int sy, int g
   if (!env.cellFree(gx, gy)) return finish(SearchStatus::InvalidGoal);
 
   ws.reset();
+  if (opt.trace) opt.trace->clear();
   const bool timeDep = env.timeDependent();
   const bool batt = env.batteryEnabled();
   const std::uint64_t W = std::uint64_t(env.width()), H = std::uint64_t(env.height());
@@ -213,6 +227,18 @@ inline SearchResult planSpaceTime(const IEnvironment& env, int sx, int sy, int g
     }
     if (opt.max_expansions && res.expanded >= opt.max_expansions) return finish(SearchStatus::ExpansionLimit);
     ++res.expanded;
+    if (opt.trace) {
+      SearchTrace& tr = *opt.trace;
+      if (tr.x.size() >= tr.max_records) {
+        tr.truncated = true;
+      } else {
+        if (tr.rec_of_pool.size() <= std::size_t(cur)) tr.rec_of_pool.resize(ws.pool_.size(), -1);
+        tr.rec_of_pool[std::size_t(cur)] = std::int32_t(tr.x.size());
+        const std::int32_t par = curNode.parent >= 0 && std::size_t(curNode.parent) < tr.rec_of_pool.size()
+                                     ? tr.rec_of_pool[std::size_t(curNode.parent)] : -1;
+        tr.x.push_back(curNode.x); tr.y.push_back(curNode.y); tr.parent.push_back(par);
+      }
+    }
     env.expand({curNode.x, curNode.y, curNode.t}, curNode.battery, ws.edges_);
     for (const Edge& e : ws.edges_) {
       ++res.generated;

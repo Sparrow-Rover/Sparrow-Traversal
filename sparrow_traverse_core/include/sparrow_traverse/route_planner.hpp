@@ -33,6 +33,7 @@ struct RouteLeg {
   Vec2 from, to;
   TraverseResponse resp;
   LegProfile prof;  // empty arrays if the leg was rejected before a path existed
+  SearchTrace trace;  // filled only if RouteRequest::record_trace
 };
 
 struct RouteRequest {
@@ -41,6 +42,8 @@ struct RouteRequest {
   Mode mode = Mode::Fastest;
   bool sunlight_only = false;
   double battery_wh = -1.0;  // < 0: model initial value
+  bool record_trace = false;  // record every search expansion per leg (for the visualiser)
+  std::size_t trace_max_records = 600000;
 };
 
 struct RouteResult {
@@ -123,6 +126,7 @@ class RoutePlanner {
       TraverseRequest tr;
       tr.start_x = from.x; tr.start_y = from.y; tr.goal_x = leg.to.x; tr.goal_y = leg.to.y;
       tr.mode = q.mode; tr.sunlight_only = q.sunlight_only; tr.battery_wh = wh;
+      if (q.record_trace) { leg.trace.max_records = q.trace_max_records; tr.trace = &leg.trace; }
       leg.resp = p_.plan(tr);
       R.planning_ms += leg.resp.total_ms;
       if (!leg.resp.ok()) {
