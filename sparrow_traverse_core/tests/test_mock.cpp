@@ -126,3 +126,26 @@ TEST(MockSearch, Deterministic) {
   }
   EXPECT_EQ(a.expanded, b.expanded);
 }
+
+// The workspace starts small and doubles on demand up to the ceiling: results must be identical to a pre-sized one,
+// including through several table re-slots (initial 4 labels, hundreds of thousands later), with battery + time.
+TEST(MockSearch, GrowingWorkspaceGivesIdenticalResults) {
+  MockEnvironment env(40, 40, 120);
+  env.enableBattery(500.0, 0.0, 1.0, 0.0);
+  SearchWorkspace big(1u << 22, 1u << 22);
+  SearchWorkspace grow(1u << 22, 4);
+  auto a = planSpaceTime(env, 0, 0, 39, 39, big);
+  auto b = planSpaceTime(env, 0, 0, 39, 39, grow);
+  ASSERT_EQ(a.status, SearchStatus::Found);
+  ASSERT_EQ(b.status, SearchStatus::Found);
+  EXPECT_EQ(a.cost, b.cost);
+  EXPECT_EQ(a.expanded, b.expanded);
+  EXPECT_EQ(a.generated, b.generated);
+  EXPECT_EQ(a.nodes_used, b.nodes_used);
+  ASSERT_EQ(a.path.size(), b.path.size());
+  for (std::size_t i = 0; i < a.path.size(); ++i) { EXPECT_EQ(a.path[i].s.x, b.path[i].s.x); EXPECT_EQ(a.path[i].s.y, b.path[i].s.y); EXPECT_EQ(a.path[i].s.t, b.path[i].s.t); }
+  EXPECT_GT(a.nodes_used, std::size_t(100));  // it really did grow many doublings past its initial 4
+  // and the hard ceiling still holds while growing
+  SearchWorkspace capped(50, 4);
+  EXPECT_EQ(planSpaceTime(env, 0, 0, 39, 39, capped).status, SearchStatus::NodeLimit);
+}

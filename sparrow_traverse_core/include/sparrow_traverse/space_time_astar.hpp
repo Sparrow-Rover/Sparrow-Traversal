@@ -108,19 +108,24 @@ class SearchWorkspace {
     std::int32_t x, y, t, parent, next;
     std::uint8_t dead, wait;
   };
-  explicit SearchWorkspace(std::size_t max_nodes) : max_nodes_(max_nodes) {
-    pool_.reserve(max_nodes_);
+  // max_nodes is a HARD ceiling on stored labels, not an allocation: the pool and the hash table start at kInitialNodes
+  // (reserved up front, so ordinary plans never allocate) and double on demand up to the ceiling. A huge ceiling
+  // therefore costs nothing until a search actually needs the memory.
+  static constexpr std::size_t kInitialNodes = std::size_t(1) << 21;
+  explicit SearchWorkspace(std::size_t max_nodes, std::size_t initial_nodes = kInitialNodes) : max_nodes_(max_nodes) {
+    const std::size_t init = std::max<std::size_t>(1, std::min(max_nodes_, initial_nodes));
+    pool_.reserve(init);
     std::size_t cap = 64;  // at least one 8x8 tile block (see planSpaceTime slotOf)
-    while (cap < 2 * max_nodes_) cap <<= 1;
+    while (cap < 2 * init) cap <<= 1;
     table_.assign(cap, -1);
     mask_ = cap - 1;
-    touched_.reserve(max_nodes_);
+    touched_.reserve(init);
     heap_.reserve(1024);
     edges_.reserve(32);
   }
   std::size_t maxNodes() const { return max_nodes_; }
   std::size_t bytesReserved() const {
-    return max_nodes_ * sizeof(Node) + table_.size() * sizeof(std::int32_t) + max_nodes_ * sizeof(std::uint32_t);
+    return pool_.capacity() * sizeof(Node) + table_.size() * sizeof(std::int32_t) + touched_.capacity() * sizeof(std::uint32_t);
   }
 
   // Internals (public so the header-only search function can use them; not part of the API).
@@ -197,6 +202,22 @@ inline SearchResult planSpaceTime(const IEnvironment& env, int sx, int sy, int g
       if (!n.dead && n.g <= g && n.battery >= b - opt.battery_eps) return -1;  // dominated by an existing label
     }
     if (ws.pool_.size() >= ws.max_nodes_) return -2;
+    if (2 * (ws.pool_.size() + 1) > ws.table_.size()) {  // keep the load factor <= 0.5: double the table and re-slot every key
+      const std::size_t cap = ws.table_.size() << 1;
+      ws.table_.assign(cap, -1);
+      ws.mask_ = cap - 1;
+      ws.touched_.clear();
+      for (std::size_t i = 0; i < ws.pool_.size(); ++i) {  // ascending: the newest label of a key ends up as the chain head
+        const Node& q = ws.pool_[i];
+        std::size_t s = slotOf(q.x, q.y, q.t);
+        while (ws.table_[s] != -1 && ws.pool_[std::size_t(ws.table_[s])].key != q.key) s = (s + 1) & ws.mask_;
+        if (ws.table_[s] == -1) ws.touched_.push_back(std::uint32_t(s));
+        ws.table_[s] = std::int32_t(i);
+      }
+      slot = slotOf(x, y, t);
+      while (ws.table_[slot] != -1 && ws.pool_[std::size_t(ws.table_[slot])].key != key) slot = (slot + 1) & ws.mask_;
+      head = ws.table_[slot];
+    }
     for (std::int32_t i = head; i != -1; i = ws.pool_[std::size_t(i)].next) {
       Node& n = ws.pool_[std::size_t(i)];
       if (!n.dead && g <= n.g && b >= n.battery) n.dead = 1;  // new label dominates it

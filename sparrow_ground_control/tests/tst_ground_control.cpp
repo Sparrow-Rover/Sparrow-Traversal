@@ -171,6 +171,7 @@ class GroundControlTests : public QObject {
     // window at 5 m, so it is planned block-averaged by 2. (A corner-to-corner 17 km route would need more than 330 Wh.)
     QVERIFY2(b.openTerrain(makeGrid(d, 2400, 5.0, false), &err), qPrintable(err));
     b.setAutoPlan(false);
+    b.setPlanWindowCells(1536LL * 1536LL);  // the old cap, so this small test grid still needs decimation
     b.setRover(3500, 3500); b.addWaypoint(8500, 8500);
     const RouteView r = b.planBlocking();
     QVERIFY2(r.valid, qPrintable(r.fatal));
@@ -493,7 +494,7 @@ class GroundControlTests : public QObject {
     auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / double(1 << 24); };
     for (const char* mode : {"fastest", "safest"}) {
       QMap<QString, int> tally; double ms = 0; qint64 exp = 0; int n = 0;
-      for (int i = 0; i < 24; ++i) {
+      for (int i = 0; i < qEnvironmentVariable("SPARROW_PROBE_N", "24").toInt(); ++i) {
         const double ang = rnd() * 6.2832, d = 150 + rnd() * qEnvironmentVariable("SPARROW_PROBE_DMAX", "1200").toDouble();
         const double bx = c.x() + d * std::cos(ang), by = c.y() + d * std::sin(ang);
         if (!b.terrain().hasData(bx, by)) continue;

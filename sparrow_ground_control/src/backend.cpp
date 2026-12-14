@@ -91,6 +91,25 @@ RouteView parseRoute(const QJsonObject& o, QString* err) {
 }
 
 // ------------------------------------------------------------------------------------------------ planning worker
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
+std::size_t autoNodeCeiling() {
+  std::uint64_t ram = 0;
+#if defined(__APPLE__)
+  std::uint64_t v = 0; std::size_t len = sizeof(v);
+  if (sysctlbyname("hw.memsize", &v, &len, nullptr, 0) == 0) ram = v;
+#else
+  const long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGE_SIZE);
+  if (pages > 0 && ps > 0) ram = std::uint64_t(pages) * std::uint64_t(ps);
+#endif
+  if (ram == 0) ram = std::uint64_t(8) << 30;  // unknown: assume 8 GB
+  const std::uint64_t labels = ram / 2 / 64;
+  return std::size_t(std::min<std::uint64_t>(labels, 0x7ffffff0u));  // node indices are int32
+}
+
 PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool recordTrace) {
   PlanOutput out;
   auto fatal = [&](const QString& m) {
@@ -123,8 +142,8 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
   const int x0 = std::max(0, int(std::floor((minx - margin - t->originX()) / c))), x1 = std::min(t->w(), int(std::ceil((maxx + margin - t->originX()) / c)) + 1);
   const int y0 = std::max(0, int(std::floor((miny - margin - t->originY()) / c))), y1 = std::min(t->h(), int(std::ceil((maxy + margin - t->originY()) / c)) + 1);
   if (x1 - x0 < 2 || y1 - y0 < 2) return fatal("planning window is outside the map");
-  constexpr long long kMaxCells = 1536LL * 1536LL;  // TBD - placeholder planning-window cap, to be set from Orin memory/time
-  constexpr int kMaxDecimation = 64;
+  const long long kMaxCells = q["max_window_cells"].toInteger(4096LL * 4096LL);  // TBD - placeholder planning-window cap (16.7M cells ~ 0.5 GB of planner arrays)
+  constexpr int kMaxDecimation = 1024;  // any route on any map: the planning cell just gets coarser
   int f = 1;
   while (((long long)(x1 - x0) / f) * ((long long)(y1 - y0) / f) > kMaxCells && f < kMaxDecimation) f *= 2;
   if (((long long)(x1 - x0) / f) * ((long long)(y1 - y0) / f) > kMaxCells)
@@ -140,7 +159,15 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
   set.safest.battery.enabled = true;
   // The core default (2M labels) is a TBD placeholder for the rover's memory. This laptop app can afford more: sunlight
   // searches (time dimension) and long legs need several million labels. 8M labels ~ 0.5 GB, TBD placeholder.
-  set.fastest.search.max_nodes = set.safest.search.max_nodes = std::size_t(8) << 20;
+  {
+    // The search workspace now grows on demand, so this is only a ceiling. Default: whatever half of the machine's RAM can
+    // hold (~64 bytes per label incl. the hash table), so a search is never stopped while the machine can still do it.
+    // A positive "max_nodes_m" (millions) in the request overrides it.
+    std::size_t ceiling = autoNodeCeiling();
+    const double m = q["max_nodes_m"].toDouble(0.0);
+    if (m > 0) ceiling = std::size_t(m * 1e6);
+    set.fastest.search.max_nodes = set.safest.search.max_nodes = std::max<std::size_t>(ceiling, 1u << 20);
+  }
   TraverseConfig& cfg = rq.mode == Mode::Safest ? set.safest : set.fastest;
   const double climb = q["climb_deg"].toDouble(-1), cross = q["cross_deg"].toDouble(-1);
   if (climb >= 1 && cross >= 1) { cfg.slope.climb_deg = climb; cfg.slope.cross_deg = cross; }  // 25 vs 30 deg stays a parameter
@@ -392,7 +419,7 @@ QByteArray Backend::buildRequest(bool& ok, QString& err) const {
   for (const auto& k : keeps_) ko.push_back(QJsonArray{k[0], k[1], k[2], k[3]});
   const double crossDef = mode_ == "safest" ? 12.0 : 25.0;
   QJsonObject q{{"order", orderMode_ == "fastest" ? "optimize" : "given"}, {"start", QJsonArray{rover_.x(), rover_.y()}}, {"waypoints", wp}, {"mode", mode_}, {"sunlight", sunlight_},
-                {"sun_offset", sunOffset_}, {"battery_wh", batteryWh_}, {"keepout", ko}, {"climb_deg", climbDeg_},
+                {"sun_offset", sunOffset_}, {"battery_wh", batteryWh_}, {"keepout", ko}, {"max_nodes_m", nodeLimitM_}, {"max_window_cells", qint64(windowCells_)}, {"climb_deg", climbDeg_},
                 {"cross_deg", std::min(crossDef, climbDeg_)}};
   ok = true;
   return QJsonDocument(q).toJson(QJsonDocument::Compact);

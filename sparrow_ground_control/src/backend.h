@@ -57,6 +57,8 @@ struct RouteView {
 // Both live plans and imported files take this path, so they cannot disagree.
 RouteView parseRoute(const QJsonObject& o, QString* err = nullptr);
 
+std::size_t autoNodeCeiling();  // labels that fit in half the machine RAM
+
 class Backend : public QObject {
   Q_OBJECT
   Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY settingsChanged)
@@ -66,6 +68,7 @@ class Backend : public QObject {
   Q_PROPERTY(int sunOffset READ sunOffset WRITE setSunOffset NOTIFY settingsChanged)
   Q_PROPERTY(QString orderMode READ orderMode WRITE setOrderMode NOTIFY settingsChanged)
   Q_PROPERTY(bool autoPlan READ autoPlan WRITE setAutoPlan NOTIFY settingsChanged)
+  Q_PROPERTY(double nodeLimitM READ nodeLimitM WRITE setNodeLimitM NOTIFY settingsChanged)
   Q_PROPERTY(bool contours READ contours WRITE setContours NOTIFY settingsChanged)
   Q_PROPERTY(bool hasImage READ hasImage NOTIFY terrainChanged)
   Q_PROPERTY(int mapStyle READ mapStyle WRITE setMapStyle NOTIFY settingsChanged)
@@ -114,6 +117,9 @@ class Backend : public QObject {
   bool autoPlan() const { return autoPlan_; }
   QString orderMode() const { return orderMode_; }
   void setOrderMode(const QString& m);
+  void setPlanWindowCells(long long n) { windowCells_ = n; }  // planner window cap in cells (TBD placeholder; tests lower it)
+  double nodeLimitM() const { return nodeLimitM_; }
+  void setNodeLimitM(double v) { v = std::max(0.0, v); if (v == nodeLimitM_) return; nodeLimitM_ = v; emit settingsChanged(); changed(); }
   bool contours() const { return contours_; }
   void setContours(bool v) { if (v == contours_) return; contours_ = v; emit settingsChanged(); }
   bool hasImage() const { return terrain_->hasImage(); }
@@ -232,6 +238,8 @@ class Backend : public QObject {
   QByteArray lastJson_;
   QString planState_ = "idle", planKind_ = "idle";
   int mapStyle_ = 0;
+  long long windowCells_ = 4096LL * 4096LL;
+  double nodeLimitM_ = 0.0;  // millions of search labels; 0 = automatic (half of RAM)
   bool contours_ = false;
   QString orderMode_ = "given";
   QTimer* debounce_;

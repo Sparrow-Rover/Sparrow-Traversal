@@ -73,6 +73,7 @@ ApplicationWindow {
                             Toggle { label: "Sunlight only"; hint: "Treat shadow as a hard obstacle"; checked: app.sunlight; onToggled: (v) => app.sunlight = v }
                             NumberField { label: "Sun clock offset"; unit: "slots"; from: 0; to: 359; value: app.sunOffset; onEdited: (v) => app.sunOffset = Math.round(v) }
                             NumberField { label: "Start battery"; unit: "Wh"; from: 0; to: 330; step: 5; value: app.batteryWh; onEdited: (v) => app.batteryWh = v }
+                            NumberField { label: "Search node limit"; unit: "M, 0 = auto"; from: 0; to: 2000; step: 10; value: app.nodeLimitM; onEdited: (v) => app.nodeLimitM = v }
                             NumberField { label: "Max climb slope"; unit: "deg"; from: 1; to: 45; value: app.climbDeg; onEdited: (v) => app.climbDeg = v }
                             Text { text: "25 vs 30 deg is an open project requirement, so it is a parameter. Battery numbers are a placeholder model."
                                 color: Theme.textFaint; font.pixelSize: Theme.fCaption; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -168,8 +169,10 @@ ApplicationWindow {
                         IconBtn { icon: "fit"; tip: "Fit whole map"; onClicked: map.fit() } } } }
 
             // empty-state coach card
-            Rectangle { visible: app.waypoints.length === 0 && app.terrainReady !== undefined; anchors.centerIn: parent; anchors.verticalCenterOffset: -60
+            Rectangle { id: coachCard; property bool dismissed: false
+                visible: !dismissed && app.waypoints.length === 0 && app.terrainReady !== undefined; anchors.centerIn: parent; anchors.verticalCenterOffset: -60
                 width: 330; height: coach.implicitHeight + Theme.s5 * 2; radius: Theme.rLg; color: Qt.alpha(Theme.bg1, 0.94); border.color: Theme.line
+                IconBtn { icon: "close"; size: 26; tip: "Close these instructions"; anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Theme.s2; z: 2; onClicked: coachCard.dismissed = true }
                 Column { id: coach; anchors.centerIn: parent; width: parent.width - Theme.s5 * 2; spacing: Theme.s3
                     Text { text: "Plan a traverse"; color: Theme.text; font.pixelSize: Theme.fTitle; font.weight: Font.DemiBold }
                     Repeater { model: ["Scroll to zoom into an area (the green triangle is the rover).", "Choose the waypoint tool and click destinations in order.", "The planner searches live: watch it explore, then the route appears."]
