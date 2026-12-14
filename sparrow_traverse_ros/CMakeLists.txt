@@ -9,6 +9,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
+find_package(action_msgs REQUIRED)  # needed by rosidl for .action files (ships with ROS core)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(nav2_core REQUIRED)
@@ -23,7 +24,9 @@ find_package(sparrow_traverse_core REQUIRED)  # header-only, no ROS, no GDAL
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PlanningStats.msg"
-  DEPENDENCIES std_msgs)
+  "msg/TraverseGoal.msg"
+  "action/Traverse.action"
+  DEPENDENCIES std_msgs action_msgs)
 
 add_library(sparrow_traverse_planner SHARED src/traverse_planner_plugin.cpp)
 target_include_directories(sparrow_traverse_planner PUBLIC

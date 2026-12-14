@@ -51,7 +51,7 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 | 3 | Smoothing + curvature check (> 1/m) | DONE: path_smoothing.hpp, 7 tests, `sparrow_curvature_report` |
 | 4 | Dockerfile + devcontainer | WRITTEN, NOT BUILT (no Docker on this Mac). devcontainer.json parses as JSON. Core itself builds+tests on arm64 macOS (Apple clang), not yet on Linux aarch64/gcc. |
 | 5 | sparrow_traverse_ros Nav2 plugin | DECISION: user chose REPLACE Smac. Logic in core `traverse_planner.hpp` (57 tests pass). ROS package written but NOT BUILT (no ROS on this Mac). |
-| 6 | TraverseGoal msg/action | todo |
+| 6 | TraverseGoal msg/action | DONE in core (traverse_goal.hpp: validate + JSON + toRequest; 7 tests, suite 64 pass). ROS msg/TraverseGoal.msg + action/Traverse.action written, NOT BUILT. No action SERVER node yet (needs rclcpp_action; ask before adding). |
 | 7 | Phone web UI | todo |
 | 8 | Gazebo world + launch | todo (may not be finishable here) |
 | 9 | tc netem link-delay test | todo (tc is Linux-only) |

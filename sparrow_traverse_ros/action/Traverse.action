@@ -1,0 +1,13 @@
+# Go to a point. Goal fields are the TraverseGoal message so every client builds the same thing.
+TraverseGoal goal
+---
+# Result
+bool success
+string reject_reason        # "none", or a planner Reject name (goal_unreachable, battery_infeasible, ...),
+                            # or a goal-validation name (bad_frame, not_finite, bad_tolerance, bad_mode)
+string message
+PlanningStats stats         # filled when the planner ran; zeroed if the goal failed validation
+---
+# Feedback
+string state                # "validating" / "planning" / "driving" / "arrived" / "aborted"
+float64 distance_remaining_m
