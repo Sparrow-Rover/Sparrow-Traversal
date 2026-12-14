@@ -27,6 +27,8 @@ void MapViewItem::setBackend(Backend* b) {
   b_ = b;
   if (b_) {
     connect(b_, &Backend::viewNeedsRedraw, this, [this] { update(); });
+    connect(b_, &Backend::toolChanged, this, [this] { applyToolCursor(); });
+    applyToolCursor();
     connect(b_, &Backend::playbackChanged, this, [this] { update(); });
     connect(b_, &Backend::settingsChanged, this, [this] { requestRender(); update(); });
     connect(b_, &Backend::terrainChanged, this, [this] { if (b_->terrainReady()) requestRender(); });
@@ -228,11 +230,10 @@ void MapViewItem::mousePressEvent(QMouseEvent* e) {
     drag_ = Drag::Pan; dragStart_ = p; dragView_ = v_; setCursor(Qt::ClosedHandCursor); return;
   }
   if (e->button() != Qt::LeftButton) return;
-  if (b_->tool() == "wp") {
-    if (hit >= 0) { drag_ = Drag::Waypoint; dragIndex_ = hit; return; }
-    b_->addWaypoint(w.x(), w.y());
-  } else if (b_->tool() == "rover") {
-    b_->setRover(w.x(), w.y());
+  if (b_->tool() == "wp" || b_->tool() == "rover") {
+    if (b_->tool() == "wp" && hit >= 0) { drag_ = Drag::Waypoint; dragIndex_ = hit; return; }
+    // A press is only a CLICK if it is released without moving; dragging pans the map instead (see mouseMoveEvent).
+    drag_ = Drag::Click; dragStart_ = p; dragView_ = v_;
   } else if (b_->tool() == "keep") {
     drag_ = Drag::Keepout; ko_[0] = ko_[2] = w.x(); ko_[1] = ko_[3] = w.y();
   }
@@ -241,23 +242,40 @@ void MapViewItem::mouseMoveEvent(QMouseEvent* e) {
   if (!b_) return;
   const QPointF p = e->position(), w = s2w(p);
   describe(p);
+  if (drag_ == Drag::Click && (p - dragStart_).manhattanLength() > 5) { drag_ = Drag::Pan; setCursor(Qt::ClosedHandCursor); }
   if (drag_ == Drag::Pan) {
     v_.vx = dragView_.vx - (p.x() - dragStart_.x()) / v_.s; v_.vy = dragView_.vy + (p.y() - dragStart_.y()) / v_.s;
     requestRender(); update();
   } else if (drag_ == Drag::Waypoint) b_->moveWaypoint(dragIndex_, w.x(), w.y());
   else if (drag_ == Drag::Keepout) { ko_[2] = w.x(); ko_[3] = w.y(); update(); }
 }
-void MapViewItem::mouseReleaseEvent(QMouseEvent*) {
+void MapViewItem::mouseReleaseEvent(QMouseEvent* e) {
   const Drag d = drag_;
-  drag_ = Drag::None; unsetCursor();
+  drag_ = Drag::None; applyToolCursor();
   if (!b_) return;
+  if (d == Drag::Click) {  // released without dragging: place the point for the active tool
+    const QPointF w = s2w(e->position());
+    if (b_->tool() == "wp") b_->addWaypoint(w.x(), w.y()); else if (b_->tool() == "rover") b_->setRover(w.x(), w.y());
+    return;
+  }
   if (d == Drag::Waypoint) b_->commitMove();
   else if (d == Drag::Keepout) {
     if (std::fabs(ko_[2] - ko_[0]) > 1 && std::fabs(ko_[3] - ko_[1]) > 1) b_->addKeepout(ko_[0], ko_[1], ko_[2], ko_[3]); else update();
   }
 }
 void MapViewItem::hoverMoveEvent(QHoverEvent* e) { describe(e->position()); }
+void MapViewItem::applyToolCursor() {
+  if (!b_) return;
+  const QString t = b_->tool();
+  setCursor(t == "pan" ? Qt::OpenHandCursor : Qt::CrossCursor);
+}
 void MapViewItem::wheelEvent(QWheelEvent* e) {
+  // Trackpad two-finger scroll (pixel deltas, no Ctrl) PANS the map; a mouse wheel, a pinch or Ctrl+scroll ZOOMS.
+  if (!e->pixelDelta().isNull() && !(e->modifiers() & Qt::ControlModifier)) {
+    v_.vx -= e->pixelDelta().x() / v_.s; v_.vy += e->pixelDelta().y() / v_.s;
+    requestRender(); update();
+    return;
+  }
   const QPointF p = e->position(), w = s2w(p);
   const double f = std::exp(e->angleDelta().y() * 0.0015);
   v_.s = std::min(2.5, std::max(1e-3, v_.s * f));  // 12 px per 5 m cell: past that there is no more real detail

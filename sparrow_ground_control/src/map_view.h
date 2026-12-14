@@ -34,6 +34,7 @@ class MapViewItem : public QQuickPaintedItem {
   void mouseMoveEvent(QMouseEvent* e) override;
   void mouseReleaseEvent(QMouseEvent* e) override;
   void hoverMoveEvent(QHoverEvent* e) override;
+  void applyToolCursor();
   void wheelEvent(QWheelEvent* e) override;
 
  private:
@@ -60,7 +61,7 @@ class MapViewItem : public QQuickPaintedItem {
   MapView imgView_, renderedView_;
   QFutureWatcher<QImage>* watcher_;
   bool renderQueued_ = false;
-  enum class Drag { None, Pan, Waypoint, Keepout } drag_ = Drag::None;
+  enum class Drag { None, Pan, Waypoint, Keepout, Click } drag_ = Drag::None;
   QPointF dragStart_;
   MapView dragView_;
   int dragIndex_ = -1;

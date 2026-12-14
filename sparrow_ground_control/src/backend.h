@@ -227,7 +227,7 @@ class Backend : public QObject {
   bool sunlight_ = false, autoPlan_ = false, showSteep_ = true, climbTouched_ = false;
   double batteryWh_ = 330.0, climbDeg_ = 25.0;
   int sunOffset_ = 0;
-  QString tool_ = "wp";
+  QString tool_ = "pan";  // nothing is placed until the user picks the waypoint (or rover) tool
   QVector<QPointF> wps_;
   QPointF rover_;
   bool hasRover_ = false;

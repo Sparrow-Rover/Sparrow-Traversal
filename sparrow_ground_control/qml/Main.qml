@@ -43,10 +43,10 @@ ApplicationWindow {
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
             Column {
                 anchors.horizontalCenter: parent.horizontalCenter; anchors.top: parent.top; anchors.topMargin: Theme.s3; spacing: Theme.s2
-                IconBtn { icon: "pin"; tip: "Waypoints: click to add, drag to move, right-click to remove"; active: app.tool === "wp"; onClicked: app.tool = "wp" }
+                IconBtn { icon: "pin"; tip: "Waypoints: click the map to add (drag empty map to pan), drag a point to move it, right-click to remove it"; active: app.tool === "wp"; onClicked: app.tool = "wp" }
                 IconBtn { icon: "rover"; tip: "Rover position"; active: app.tool === "rover"; onClicked: app.tool = "rover" }
                 IconBtn { icon: "keepout"; tip: "Keep-out zone: drag a rectangle"; active: app.tool === "keep"; onClicked: app.tool = "keep" }
-                IconBtn { icon: "pan"; tip: "Pan (right-drag also pans, wheel zooms)"; active: app.tool === "pan"; onClicked: app.tool = "pan" }
+                IconBtn { icon: "pan"; tip: "Pan: drag the map. Nothing is placed in this mode. (Scroll wheel zooms; two-finger trackpad scroll pans)"; active: app.tool === "pan"; onClicked: app.tool = "pan" }
                 Rectangle { width: 24; height: 1; color: Theme.line; anchors.horizontalCenter: parent.horizontalCenter }
                 IconBtn { icon: "trash"; tip: "Clear keep-out zones"; onClicked: app.clearKeepouts() }
             }
@@ -73,7 +73,7 @@ ApplicationWindow {
                             Toggle { label: "Sunlight only"; hint: "Treat shadow as a hard obstacle"; checked: app.sunlight; onToggled: (v) => app.sunlight = v }
                             NumberField { label: "Sun clock offset"; unit: "slots"; from: 0; to: 359; value: app.sunOffset; onEdited: (v) => app.sunOffset = Math.round(v) }
                             NumberField { label: "Start battery"; unit: "Wh"; from: 0; to: 330; step: 5; value: app.batteryWh; onEdited: (v) => app.batteryWh = v }
-                            NumberField { label: "Search node limit"; unit: "M, 0 = auto"; from: 0; to: 2000; step: 10; value: app.nodeLimitM; onEdited: (v) => app.nodeLimitM = v }
+                            NumberField { label: "Search node limit"; unit: "M"; zeroText: "Auto"; from: 0; to: 2000; step: 10; value: app.nodeLimitM; onEdited: (v) => app.nodeLimitM = v }
                             NumberField { label: "Max climb slope"; unit: "deg"; from: 1; to: 45; value: app.climbDeg; onEdited: (v) => app.climbDeg = v }
                             Text { text: "25 vs 30 deg is an open project requirement, so it is a parameter. Battery numbers are a placeholder model."
                                 color: Theme.textFaint; font.pixelSize: Theme.fCaption; wrapMode: Text.WordWrap; Layout.fillWidth: true }

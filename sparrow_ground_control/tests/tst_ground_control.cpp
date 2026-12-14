@@ -409,6 +409,24 @@ class GroundControlTests : public QObject {
     MapViewItem m; m.setParentItem(w.contentItem()); m.setBackend(&b); m.setSize(QSizeF(800, 600)); m.fit();
     auto world = [&](QPointF px) { const MapView v = m.view(); return QPointF(px.x() / v.s + v.vx, (600 - px.y()) / v.s + v.vy); };
     auto pix = [&](QPointF wd) { const MapView v = m.view(); return QPointF((wd.x() - v.vx) * v.s, 600 - (wd.y() - v.vy) * v.s); };
+    // default tool is Pan: clicking the map places nothing
+    QCOMPARE(b.tool(), QString("pan"));
+    const bool hadRover = b.hasRover();
+    const QPointF roverBefore = b.rover();
+    QTest::mouseClick(&w, Qt::LeftButton, {}, QPoint(300, 300));
+    QCOMPARE(b.wps().size(), 0);
+    QCOMPARE(b.rover(), roverBefore); QCOMPARE(b.hasRover(), hadRover);
+    // with the waypoint tool, a DRAG on empty map pans it and adds nothing; a plain click adds
+    b.setTool("wp");
+    {
+      const MapView v0 = m.view();
+      QTest::mousePress(&w, Qt::LeftButton, {}, QPoint(300, 300));
+      QTest::mouseMove(&w, QPoint(340, 330));
+      QTest::mouseRelease(&w, Qt::LeftButton, {}, QPoint(340, 330));
+      QCOMPARE(b.wps().size(), 0);
+      QVERIFY(std::fabs(m.view().vx - v0.vx) > 1e-6 || std::fabs(m.view().vy - v0.vy) > 1e-6);
+      m.fit();
+    }
     // rover tool, then waypoint tool
     b.setTool("rover");
     QTest::mouseClick(&w, Qt::LeftButton, {}, QPoint(200, 450));
