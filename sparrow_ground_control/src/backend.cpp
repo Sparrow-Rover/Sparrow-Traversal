@@ -1,5 +1,7 @@
 #include "backend.h"
 #include <chrono>
+#include <thread>
+#include <atomic>
 #include <QFile>
 #include <QTextStream>
 #include <QJsonArray>
@@ -136,11 +138,17 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
   PlannerSettings set;
   set.fastest.battery.enabled = true;  // battery floor is a HARD constraint in the app
   set.safest.battery.enabled = true;
+  // The core default (2M labels) is a TBD placeholder for the rover's memory. This laptop app can afford more: sunlight
+  // searches (time dimension) and long legs need several million labels. 8M labels ~ 0.5 GB, TBD placeholder.
+  set.fastest.search.max_nodes = set.safest.search.max_nodes = std::size_t(8) << 20;
   TraverseConfig& cfg = rq.mode == Mode::Safest ? set.safest : set.fastest;
   const double climb = q["climb_deg"].toDouble(-1), cross = q["cross_deg"].toDouble(-1);
   if (climb >= 1 && cross >= 1) { cfg.slope.climb_deg = climb; cfg.slope.cross_deg = cross; }  // 25 vs 30 deg stays a parameter
   set.sun_slot_offset = q["sun_offset"].toInt(0);
   const double ox = g.origin_x, oy = g.origin_y;
+  const bool wantOrder = q["order"].toString() == "optimize" && rq.waypoints.size() >= 2 && rq.waypoints.size() <= 9;
+  HeightGrid gForPairs;
+  if (wantOrder) gForPairs = g;  // the pair searches run on their own planners (one per thread)
   TraversePlanner tp(std::move(g), set);
   tp.setBatteryEps(0.05);
   tp.setKeepoutMask(nodata);  // no-data cells are keep-out; they can never be driven over
@@ -159,13 +167,38 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
     for (const Vec2& w : rq.waypoints) P.push_back(w);
     const double INF = 1e18;
     std::vector<std::vector<double>> C(std::size_t(nw + 1), std::vector<double>(std::size_t(nw + 1), INF));
+    // The n*(n-1)+n pair plans are independent: run them on several threads, each with its own planner (own workspace).
+    // Each pair is planned exactly as it would be alone, so the costs (and therefore the chosen order) do not depend on
+    // the thread count.
+    std::vector<std::pair<int, int>> pairs;
     for (int i = 0; i <= nw; ++i)
-      for (int j = 1; j <= nw; ++j) {
-        if (i == j) continue;
-        RouteRequest pr; pr.start = P[std::size_t(i)]; pr.waypoints = {P[std::size_t(j)]}; pr.mode = rq.mode; pr.sunlight_only = rq.sunlight_only; pr.battery_wh = rq.battery_wh;
-        const RouteResult pq = rp.plan(pr);
-        if (pq.ok()) C[std::size_t(i)][std::size_t(j)] = pq.time_s;
+      for (int j = 1; j <= nw; ++j) if (i != j) pairs.push_back({i, j});
+    std::atomic<std::size_t> nextPair{0};
+    auto worker = [&] {
+      PlannerSettings ps = set;
+      ps.fastest.search.max_nodes = ps.safest.search.max_nodes = std::size_t(1) << 21;  // smaller workspace per thread
+      HeightGrid gc = gForPairs;
+      TraversePlanner ptp(std::move(gc), ps);
+      ptp.setBatteryEps(0.05);
+      ptp.setKeepoutMask(nodata);
+      for (const QJsonValue& kv : q["keepout"].toArray()) {
+        const QJsonArray k = kv.toArray();
+        if (k.size() == 4) ptp.addKeepoutRect(k[0].toDouble(), k[1].toDouble(), k[2].toDouble(), k[3].toDouble());
       }
+      RoutePlanner prp(ptp);
+      for (std::size_t n; (n = nextPair.fetch_add(1)) < pairs.size();) {
+        const int i = pairs[n].first, j = pairs[n].second;
+        RouteRequest pr; pr.start = P[std::size_t(i)]; pr.waypoints = {P[std::size_t(j)]}; pr.mode = rq.mode; pr.sunlight_only = rq.sunlight_only; pr.battery_wh = rq.battery_wh;
+        const RouteResult pq = prp.plan(pr);
+        if (pq.ok()) C[std::size_t(i)][std::size_t(j)] = pq.time_s;  // distinct (i,j) per pair: no two threads write one cell
+      }
+    };
+    const unsigned envTh = unsigned(qEnvironmentVariableIntValue("SPARROW_PAIR_THREADS"));  // 0 = automatic; 1 forces serial (for timing)
+    const unsigned nth = envTh ? envTh : std::max(1u, std::min(8u, std::min(std::thread::hardware_concurrency(), unsigned(pairs.size()))));
+    std::vector<std::thread> pool;
+    for (unsigned k = 1; k < nth; ++k) pool.emplace_back(worker);
+    worker();
+    for (std::thread& th : pool) th.join();
     const int full = (1 << nw);
     std::vector<double> dp(std::size_t(full) * std::size_t(nw), INF);
     std::vector<int> par(dp.size(), -1);
@@ -516,7 +549,7 @@ QVariantList Backend::legs() const {
     l.push_back(QVariantMap{{"index", i + 1}, {"ok", L.ok}, {"dist", L.ok ? fmtDist(L.dist) : QString()}, {"time", L.ok ? fmtTime(L.time) : QString()},
                             {"slope", L.ok ? QString::number(L.maxSlope, 'f', 1) + QString::fromUtf8("°") : QString()},
                             {"battery", L.ok ? QString("%1 > %2").arg(L.batStart, 0, 'f', 0).arg(L.batEnd, 0, 'f', 0) : QString()},
-                            {"plan", QString::number(L.planMs, 'f', 0) + " ms"}, {"nodes", QLocale().toString(L.expanded)}, {"reject", L.reject}, {"message", L.message}});
+                            {"plan", QString::number(L.planMs, 'f', 0) + " ms"}, {"nodes", QLocale().toString(L.expanded)}, {"reject", L.reject}, {"message", L.reject == "search_limit" ? L.message + ". The search ran out of its memory cap before finding an answer, which is not the same as unreachable. Try switching off Sunlight only, adding a waypoint partway to shorten the leg, or using Fastest." : L.message}});
   }
   return l;
 }

@@ -43,6 +43,9 @@ class DemEnvironment final : public IEnvironment {
       slope[i] = float(std::atan(std::hypot(double(gx_[i]), double(gy_[i]))) * kRad2Deg);
     hazard_ = maxFilter(slope, g.w, g.h, cfg_.cost.hazard_radius_cells);
     vmax_ = cfg_.speed.v0 * std::max(1.0, 1.0 + cfg_.speed.downhill_gain);
+    for (int k = 0; k < 16; ++k) geom_[k] = moveGeom(kMoves[k][0], kMoves[k][1]);
+    auto tanLimit = [](double deg) { return deg >= 89.0 ? 1e300 : std::tan(deg / kRad2Deg) * (1.0 + 1e-6); };
+    tanClimb_ = tanLimit(cfg_.slope.climb_deg); tanCross_ = tanLimit(cfg_.slope.cross_deg);
   }
 
   // Speed vs signed along-track slope (public for unit tests).
@@ -55,7 +58,17 @@ class DemEnvironment final : public IEnvironment {
   bool keepOut(int x, int y) const { return keep_[g_.idx(x, y)] != 0; }
 
   // Evaluate one move. Returns false if the move is geometrically blocked (keep-out, corner cut, slope limit).
-  bool evaluateEdge(int x, int y, int dx, int dy, EdgeMetrics& m) const {
+  // Per-move geometry that depends only on (dx,dy): computed once per environment instead of per edge. Same expressions
+  // as before, so every result is bit-identical.
+  struct MoveGeom { double dist, hx, hy, px, py; };
+  static MoveGeom moveGeom(int dx, int dy) {
+    MoveGeom g;
+    g.dist = std::hypot(double(dx), double(dy));
+    g.hx = dx / g.dist; g.hy = dy / g.dist; g.px = -g.hy; g.py = g.hx;
+    return g;
+  }
+  bool evaluateEdge(int x, int y, int dx, int dy, EdgeMetrics& m) const { return evaluateEdge(x, y, dx, dy, moveGeom(dx, dy), m); }
+  bool evaluateEdge(int x, int y, int dx, int dy, const MoveGeom& mg, EdgeMetrics& m) const {
     const int x2 = x + dx, y2 = y + dy;
     if (!g_.in(x2, y2) || keepOut(x2, y2)) return false;
     const int adx = std::abs(dx), ady = std::abs(dy);
@@ -69,9 +82,17 @@ class DemEnvironment final : public IEnvironment {
       else          { c1x = x;      c1y = y + sy; c2x = x + sx; c2y = y + sy; }
       if (keepOut(c1x, c1y) || keepOut(c2x, c2y)) return false;
     }
-    const double dist = std::hypot(double(dx), double(dy));
+    const double dist = mg.dist;
     m.len = g_.cell * dist;
     const double za = g_.at(x, y), zb = g_.at(x2, y2);
+    // Cheap early rejects, before any arctangent: a move whose rise/run or cross-gradient is clearly past the tangent of
+    // its limit (1e-6 relative margin, so only moves the exact test would also reject) can never be accepted.
+    if (std::fabs(zb - za) > tanClimb_ * m.len) return false;
+    {
+      const std::size_t i0 = g_.idx(x, y), i1 = g_.idx(x2, y2);
+      if (std::fabs(double(gx_[i0]) * mg.px + double(gy_[i0]) * mg.py) > tanCross_ ||
+          std::fabs(double(gx_[i1]) * mg.px + double(gy_[i1]) * mg.py) > tanCross_) return false;
+    }
     m.slope_deg = std::atan2(zb - za, m.len) * kRad2Deg;
     m.max_abs_slope_deg = std::fabs(m.slope_deg);
     if (knight) {
@@ -80,7 +101,7 @@ class DemEnvironment final : public IEnvironment {
       const double s2 = std::atan2(zb - zm, 0.5 * m.len) * kRad2Deg;
       m.max_abs_slope_deg = std::max({m.max_abs_slope_deg, std::fabs(s1), std::fabs(s2)});
     }
-    const double hx = dx / dist, hy = dy / dist, px = -hy, py = hx;  // heading and its perpendicular
+    const double px = mg.px, py = mg.py;  // heading perpendicular
     auto crossAt = [&](int cx, int cy) {
       const std::size_t i = g_.idx(cx, cy);
       return std::fabs(std::atan(double(gx_[i]) * px + double(gy_[i]) * py)) * kRad2Deg;
@@ -108,9 +129,10 @@ class DemEnvironment final : public IEnvironment {
 
   void expand(const State& s, double battery, std::vector<Edge>& out) const override {
     out.clear();
-    for (const auto& mv : kMoves) {
+    for (int k = 0; k < 16; ++k) {
+      const auto& mv = kMoves[k];
       EdgeMetrics m;
-      if (!evaluateEdge(s.x, s.y, mv[0], mv[1], m)) continue;
+      if (!evaluateEdge(s.x, s.y, mv[0], mv[1], geom_[k], m)) continue;
       const int nslots = std::max(1, int(std::lround(m.time_s / cfg_.sun.slot_s)));
       const int tn = s.t + nslots;
       const int x2 = s.x + mv[0], y2 = s.y + mv[1];
@@ -161,6 +183,8 @@ class DemEnvironment final : public IEnvironment {
   const IBatteryModel* bat_;
   std::vector<float> gx_, gy_, hazard_;
   double vmax_;
+  MoveGeom geom_[16];
+  double tanClimb_ = 1e300, tanCross_ = 1e300;
   int sun_offset_ = 0;
 };
 

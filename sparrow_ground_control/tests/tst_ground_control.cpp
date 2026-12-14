@@ -483,6 +483,50 @@ class GroundControlTests : public QObject {
             n ? ms / n : 0, maxMs, n ? (long long)(exp / n) : 0LL);
     }
   }
+  void realTerrainFromTheDefaultRover() {  // manual: SPARROW_BIG_GRID=<real map>; the app's start position, random targets
+    const QString path = qEnvironmentVariable("SPARROW_BIG_GRID");
+    if (path.isEmpty()) QSKIP("set SPARROW_BIG_GRID");
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(path, &err), qPrintable(err));
+    const QPointF c = b.rover();
+    unsigned seed = 777;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / double(1 << 24); };
+    for (const char* mode : {"fastest", "safest"}) {
+      QMap<QString, int> tally; double ms = 0; qint64 exp = 0; int n = 0;
+      for (int i = 0; i < 24; ++i) {
+        const double ang = rnd() * 6.2832, d = 150 + rnd() * qEnvironmentVariable("SPARROW_PROBE_DMAX", "1200").toDouble();
+        const double bx = c.x() + d * std::cos(ang), by = c.y() + d * std::sin(ang);
+        if (!b.terrain().hasData(bx, by)) continue;
+        QJsonArray wp; wp.push_back(QJsonArray{bx, by});
+        QJsonObject q{{"start", QJsonArray{c.x(), c.y()}}, {"waypoints", wp}, {"mode", mode}, {"sunlight", qEnvironmentVariableIntValue("SPARROW_PROBE_SUN") != 0}, {"battery_wh", 330.0},
+                      {"keepout", QJsonArray()}, {"climb_deg", QString(mode) == "safest" ? 16.0 : 25.0}, {"cross_deg", QString(mode) == "safest" ? 12.0 : 25.0}};
+        QElapsedTimer tm; tm.start();
+        const PlanOutput o = Backend::runPlan(&b.terrain(), q, false);
+        const RouteView r = parseRoute(QJsonDocument::fromJson(o.json).object());
+        ++n; ms += double(tm.elapsed());
+        tally[r.valid ? (r.ok ? QString("ok") : r.legs[0].reject) : QString("fatal")]++;
+        if (r.valid) exp += r.legs[0].expanded;
+      }
+      QStringList l; for (auto it = tally.begin(); it != tally.end(); ++it) l << QString("%1=%2").arg(it.key()).arg(it.value());
+      qInfo("[%s] from default rover (%.0f,%.0f): %d legs: %s | mean %.0f ms, mean expanded %lld", mode, c.x(), c.y(), n, qPrintable(l.join(", ")), n ? ms / n : 0, n ? (long long)(exp / n) : 0LL);
+    }
+  }
+  void realTerrainOrderOptimiserTiming() {  // manual: SPARROW_BIG_GRID=<real map>
+    const QString path = qEnvironmentVariable("SPARROW_BIG_GRID");
+    if (path.isEmpty()) QSKIP("set SPARROW_BIG_GRID");
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(path, &err), qPrintable(err));
+    const QPointF c = b.rover();
+    QJsonArray wp;
+    for (const QPointF& o : {QPointF(400, 300), QPointF(-300, 500), QPointF(600, -200), QPointF(-500, -400), QPointF(100, 800), QPointF(-700, 100)}) wp.push_back(QJsonArray{c.x() + o.x(), c.y() + o.y()});
+    QJsonObject q{{"start", QJsonArray{c.x(), c.y()}}, {"waypoints", wp}, {"mode", "fastest"}, {"sunlight", false}, {"battery_wh", 330.0}, {"order", "optimize"},
+                  {"keepout", QJsonArray()}, {"climb_deg", 25.0}, {"cross_deg", 25.0}};
+    QElapsedTimer tm; tm.start();
+    const PlanOutput o = Backend::runPlan(&b.terrain(), q, false);
+    qInfo("order optimiser, 6 waypoints: order took %.0f ms, whole plan %lld ms, order = %d %d %d %d %d %d", o.orderMs, (long long)tm.elapsed(),
+          o.order.size() > 0 ? o.order[0] : -1, o.order.size() > 1 ? o.order[1] : -1, o.order.size() > 2 ? o.order[2] : -1,
+          o.order.size() > 3 ? o.order[3] : -1, o.order.size() > 4 ? o.order[4] : -1, o.order.size() > 5 ? o.order[5] : -1);
+  }
   void bigGridOpensAndRendersQuickly() {  // manual scale check: SPARROW_BIG_GRID=/path/to/large.spgrid
     const QString path = qEnvironmentVariable("SPARROW_BIG_GRID");
     if (path.isEmpty()) QSKIP("set SPARROW_BIG_GRID to run the scale check");

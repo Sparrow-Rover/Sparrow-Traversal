@@ -110,7 +110,7 @@ class SearchWorkspace {
   };
   explicit SearchWorkspace(std::size_t max_nodes) : max_nodes_(max_nodes) {
     pool_.reserve(max_nodes_);
-    std::size_t cap = 16;
+    std::size_t cap = 64;  // at least one 8x8 tile block (see planSpaceTime slotOf)
     while (cap < 2 * max_nodes_) cap <<= 1;
     table_.assign(cap, -1);
     mask_ = cap - 1;
@@ -175,12 +175,21 @@ inline SearchResult planSpaceTime(const IEnvironment& env, int sx, int sy, int g
     k ^= k >> 33; k *= 0xff51afd7ed558ccdULL; k ^= k >> 33; k *= 0xc4ceb9fe1a85ec53ULL; k ^= k >> 33;
     return k;
   };
+  // Locality-preserving slot: the 8x8-cell tile (and time slot) is hashed to a 64-slot block and the cell's position
+  // inside the tile picks the slot within it. A cell's 16 neighbours then mostly land in the same few cache lines
+  // instead of 16 random ones. Which slot a key gets never affects the search (labels, heap order and tie-breaks do not
+  // depend on it), so results are identical to a plain hash; only memory access is faster.
+  const std::uint64_t Wt = (W + 7) >> 3, Ht = (H + 7) >> 3;
+  auto slotOf = [&](int x, int y, int t) {
+    const std::uint64_t tile = ((timeDep ? std::uint64_t(t) : 0u) * Ht + (std::uint64_t(y) >> 3)) * Wt + (std::uint64_t(x) >> 3);
+    return std::size_t((hashOf(tile) << 6) | (std::uint64_t(y & 7) << 3) | std::uint64_t(x & 7)) & ws.mask_;
+  };
   auto h = [&](int x, int y) { return opt.use_heuristic ? env.heuristic(x, y, gx, gy) : 0.0; };
 
   // Insert a label; returns node index or -1 if dominated, -2 if the node pool is full.
   auto insert = [&](int x, int y, int t, double g, double b, int parent, bool wait) -> std::int64_t {
     const std::uint64_t key = keyOf(x, y, t);
-    std::size_t slot = std::size_t(hashOf(key)) & ws.mask_;
+    std::size_t slot = slotOf(x, y, t);
     while (ws.table_[slot] != -1 && ws.pool_[std::size_t(ws.table_[slot])].key != key) slot = (slot + 1) & ws.mask_;
     std::int32_t head = ws.table_[slot];
     for (std::int32_t i = head; i != -1; i = ws.pool_[std::size_t(i)].next) {
