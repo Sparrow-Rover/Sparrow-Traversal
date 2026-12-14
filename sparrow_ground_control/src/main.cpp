@@ -7,6 +7,7 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include "backend.h"
+#include <QFile>
 #include "map_view.h"
 
 int main(int argc, char** argv) {
@@ -31,7 +32,10 @@ int main(int argc, char** argv) {
   cli.addOption(contOpt);
   cli.addOption(gridOpt); cli.addOption(shotOpt); cli.addOption(frameOpt); cli.addOption(zoomOpt); cli.addOption(offsOpt);
   cli.process(app);
-  const QString gridPath = cli.value(gridOpt);
+  QString gridPath = cli.value(gridOpt);
+  if (gridPath.isEmpty())  // no --grid: use the full LOLA map if it was converted (run from the repo root), not the tiny demo
+    for (const QString& cand : {QStringLiteral("geotiffs/ldem_87s_5mpp.spgrid"), QStringLiteral("../geotiffs/ldem_87s_5mpp.spgrid")})
+      if (QFile::exists(cand)) { gridPath = cand; break; }
   if (gridPath.isEmpty()) { qCritical("usage: sparrow_ground_control --grid terrain.spgrid"); return 2; }
 
   Backend backend;
