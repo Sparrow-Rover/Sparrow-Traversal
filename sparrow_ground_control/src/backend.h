@@ -36,6 +36,8 @@ struct PlanOutput {
   QVector<TraceLeg> traces;
   double planCellM = 0;
   int decimation = 1;
+  std::vector<int> order;  // waypoint visiting order chosen by the optimiser (empty = as given)
+  double orderMs = 0;
 };
 
 struct RouteView {
@@ -62,6 +64,7 @@ class Backend : public QObject {
   Q_PROPERTY(double batteryWh READ batteryWh WRITE setBatteryWh NOTIFY settingsChanged)
   Q_PROPERTY(double climbDeg READ climbDeg WRITE setClimbDeg NOTIFY settingsChanged)
   Q_PROPERTY(int sunOffset READ sunOffset WRITE setSunOffset NOTIFY settingsChanged)
+  Q_PROPERTY(QString orderMode READ orderMode WRITE setOrderMode NOTIFY settingsChanged)
   Q_PROPERTY(bool autoPlan READ autoPlan WRITE setAutoPlan NOTIFY settingsChanged)
   Q_PROPERTY(bool showSteep READ showSteep WRITE setShowSteep NOTIFY settingsChanged)
   Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
@@ -104,7 +107,10 @@ class Backend : public QObject {
   double batteryWh() const { return batteryWh_; }
   double climbDeg() const { return climbDeg_; }
   int sunOffset() const { return sunOffset_; }
+  QByteArray requestJson() const { bool ok; QString e; return buildRequest(ok, e); }
   bool autoPlan() const { return autoPlan_; }
+  QString orderMode() const { return orderMode_; }
+  void setOrderMode(const QString& m);
   bool showSteep() const { return showSteep_; }
   QString tool() const { return tool_; }
   QString planState() const { return planState_; }
@@ -202,7 +208,7 @@ class Backend : public QObject {
   std::unique_ptr<TerrainSource> terrain_;
   std::unique_ptr<IRoverLink> link_;
   QString mode_ = "fastest";
-  bool sunlight_ = false, autoPlan_ = true, showSteep_ = true, climbTouched_ = false;
+  bool sunlight_ = false, autoPlan_ = false, showSteep_ = true, climbTouched_ = false;
   double batteryWh_ = 330.0, climbDeg_ = 25.0;
   int sunOffset_ = 0;
   QString tool_ = "wp";
@@ -215,6 +221,7 @@ class Backend : public QObject {
   int serial_ = 0;
   QByteArray lastJson_;
   QString planState_ = "idle", planKind_ = "idle";
+  QString orderMode_ = "given";
   QTimer* debounce_;
   QFutureWatcher<PlanOutput>* watcher_;
   QTimer* playTimer_;

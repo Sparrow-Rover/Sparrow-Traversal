@@ -66,6 +66,9 @@ ApplicationWindow {
                         Card { title: "Route type"; subtitle: "How the planner trades speed against safety"
                             Seg { model: [{ value: "fastest", label: "Fastest" }, { value: "safest", label: "Safest" }]; current: app.mode; onPicked: (v) => app.mode = v }
                         }
+                        Card { title: "Visiting order"; subtitle: "Waypoints with 2 or more points"
+                            Seg { model: [{ value: "given", label: "As placed" }, { value: "fastest", label: "Fastest order" }]; current: app.orderMode; onPicked: (v) => app.orderMode = v }
+                        }
                         Card { title: "Constraints"
                             Toggle { label: "Sunlight only"; hint: "Treat shadow as a hard obstacle"; checked: app.sunlight; onToggled: (v) => app.sunlight = v }
                             NumberField { label: "Sun clock offset"; unit: "slots"; from: 0; to: 359; value: app.sunOffset; onEdited: (v) => app.sunOffset = Math.round(v) }
@@ -98,7 +101,7 @@ ApplicationWindow {
                         }
                         Card { title: "Display"
                             Toggle { label: "Shade steep terrain"; hint: "Red where slope exceeds the climb limit"; checked: app.showSteep; onToggled: (v) => app.showSteep = v }
-                            Toggle { label: "Re-plan automatically"; checked: app.autoPlan; onToggled: (v) => app.autoPlan = v }
+                            Toggle { label: "Re-plan after every edit"; checked: app.autoPlan; onToggled: (v) => app.autoPlan = v }
                         }
                         Card { title: "Rover link"; subtitle: "Not connected"
                             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textFaint; font.pixelSize: Theme.fCaption

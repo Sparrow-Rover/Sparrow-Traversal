@@ -1,4 +1,5 @@
 #include "backend.h"
+#include <chrono>
 #include <QFile>
 #include <QJsonArray>
 #include <QLocale>
@@ -138,6 +139,50 @@ PlanOutput Backend::runPlan(const TerrainSource* t, const QJsonObject& q, bool r
     if (k.size() == 4) tp.addKeepoutRect(k[0].toDouble(), k[1].toDouble(), k[2].toDouble(), k[3].toDouble());
   }
   RoutePlanner rp(tp);
+  // Optional: choose the visiting order. Exact (Held-Karp) over directed leg times from real planner runs between every
+  // pair of points, open path from the rover, free end. Waypoint counts above kMaxOrderWps keep the given order.
+  const int nw = int(rq.waypoints.size());
+  constexpr int kMaxOrderWps = 9;  // TBD placeholder: 9 waypoints = 81 pair plans
+  if (q["order"].toString() == "optimize" && nw >= 2 && nw <= kMaxOrderWps) {
+    const auto tOrder = std::chrono::steady_clock::now();
+    std::vector<Vec2> P{rq.start};
+    for (const Vec2& w : rq.waypoints) P.push_back(w);
+    const double INF = 1e18;
+    std::vector<std::vector<double>> C(std::size_t(nw + 1), std::vector<double>(std::size_t(nw + 1), INF));
+    for (int i = 0; i <= nw; ++i)
+      for (int j = 1; j <= nw; ++j) {
+        if (i == j) continue;
+        RouteRequest pr; pr.start = P[std::size_t(i)]; pr.waypoints = {P[std::size_t(j)]}; pr.mode = rq.mode; pr.sunlight_only = rq.sunlight_only; pr.battery_wh = rq.battery_wh;
+        const RouteResult pq = rp.plan(pr);
+        if (pq.ok()) C[std::size_t(i)][std::size_t(j)] = pq.time_s;
+      }
+    const int full = (1 << nw);
+    std::vector<double> dp(std::size_t(full) * std::size_t(nw), INF);
+    std::vector<int> par(dp.size(), -1);
+    for (int j = 0; j < nw; ++j) dp[std::size_t(1 << j) * std::size_t(nw) + std::size_t(j)] = C[0][std::size_t(j + 1)];
+    for (int m = 1; m < full; ++m)
+      for (int j = 0; j < nw; ++j) {
+        const double cur = dp[std::size_t(m) * std::size_t(nw) + std::size_t(j)];
+        if (!(m & (1 << j)) || cur >= INF) continue;
+        for (int k = 0; k < nw; ++k) {
+          if (m & (1 << k)) continue;
+          const double nv = cur + C[std::size_t(j + 1)][std::size_t(k + 1)];
+          double& d = dp[std::size_t(m | (1 << k)) * std::size_t(nw) + std::size_t(k)];
+          if (nv < d) { d = nv; par[std::size_t(m | (1 << k)) * std::size_t(nw) + std::size_t(k)] = j; }
+        }
+      }
+    int bj = -1; double best = INF;
+    for (int j = 0; j < nw; ++j) { const double v = dp[std::size_t(full - 1) * std::size_t(nw) + std::size_t(j)]; if (v < best) { best = v; bj = j; } }
+    if (bj >= 0) {  // every waypoint reachable in some order; otherwise keep the given order and let the plan report why
+      std::vector<int> ord; int m = full - 1, j = bj;
+      while (j >= 0) { ord.push_back(j); const int pj = par[std::size_t(m) * std::size_t(nw) + std::size_t(j)]; m &= ~(1 << j); j = pj; }
+      std::reverse(ord.begin(), ord.end());
+      std::vector<Vec2> nwp;
+      for (int idx : ord) nwp.push_back(rq.waypoints[std::size_t(idx)]);
+      rq.waypoints = nwp; out.order = ord;
+    }
+    out.orderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tOrder).count();
+  }
   const RouteResult R = rp.plan(rq);
   out.json = QByteArray::fromStdString(toJson(R, rq.mode, rq.sunlight_only));
   if (recordTrace)
@@ -184,6 +229,12 @@ Backend::Backend(QObject* parent)
       route_ = RouteView(); emit routeChanged(); emit viewNeedsRedraw();
       setPlanState("error", "bad"); emit toast("Plan failed: " + err, true);
       return;
+    }
+    if (!out.order.empty()) {  // adopt the optimiser's order so marker numbers match the legs
+      QVector<QPointF> nw;
+      bool moved = false;
+      for (std::size_t i = 0; i < out.order.size(); ++i) { nw.push_back(wps_[out.order[i]]); moved = moved || out.order[i] != int(i); }
+      if (nw.size() == wps_.size()) { wps_ = nw; if (moved) emit toast(QString("Reordered the waypoints for the fastest route (%1 ms).").arg(out.orderMs, 0, 'f', 0), false); }
     }
     applyResult(rv);
     setPlanState(rv.ok ? QString("planned in %1 ms").arg(rv.planMs, 0, 'f', 0) : QString("REJECTED"), rv.ok ? "ok" : "bad");
@@ -246,6 +297,11 @@ void Backend::setSunlight(bool v) { if (v == sunlight_) return; sunlight_ = v; e
 void Backend::setBatteryWh(double v) { v = std::min(330.0, std::max(0.0, v)); if (v == batteryWh_) return; batteryWh_ = v; emit settingsChanged(); changed(); }
 void Backend::setClimbDeg(double v) { v = std::min(45.0, std::max(1.0, v)); if (v == climbDeg_) return; climbTouched_ = true; climbDeg_ = v; emit settingsChanged(); changed(); }
 void Backend::setSunOffset(int v) { v = std::min(359, std::max(0, v)); if (v == sunOffset_) return; sunOffset_ = v; emit settingsChanged(); changed(); }
+void Backend::setOrderMode(const QString& m) {
+  const QString n = m == "fastest" ? "fastest" : "given";
+  if (n == orderMode_) return;
+  orderMode_ = n; emit settingsChanged(); changed();
+}
 void Backend::setAutoPlan(bool v) { autoPlan_ = v; emit settingsChanged(); if (v) changed(); }
 void Backend::setShowSteep(bool v) { showSteep_ = v; emit settingsChanged(); emit viewNeedsRedraw(); }
 void Backend::setTool(const QString& t) { if (t == tool_) return; tool_ = t; emit toolChanged(); }
@@ -286,7 +342,7 @@ QByteArray Backend::buildRequest(bool& ok, QString& err) const {
   for (const QPointF& p : wps_) wp.push_back(QJsonArray{p.x(), p.y()});
   for (const auto& k : keeps_) ko.push_back(QJsonArray{k[0], k[1], k[2], k[3]});
   const double crossDef = mode_ == "safest" ? 12.0 : 25.0;
-  QJsonObject q{{"start", QJsonArray{rover_.x(), rover_.y()}}, {"waypoints", wp}, {"mode", mode_}, {"sunlight", sunlight_},
+  QJsonObject q{{"order", orderMode_ == "fastest" ? "optimize" : "given"}, {"start", QJsonArray{rover_.x(), rover_.y()}}, {"waypoints", wp}, {"mode", mode_}, {"sunlight", sunlight_},
                 {"sun_offset", sunOffset_}, {"battery_wh", batteryWh_}, {"keepout", ko}, {"climb_deg", climbDeg_},
                 {"cross_deg", std::min(crossDef, climbDeg_)}};
   ok = true;

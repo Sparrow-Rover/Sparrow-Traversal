@@ -136,8 +136,15 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       if (levels_[std::size_t(i)].f * cell_ <= mpp) best = i;
   const Ref r = ref(best);
   const double lc = cell_ * r.f;  // metres per cell at this level
-  const double el = 40.0 * M_PI / 180.0, az = 315.0 * M_PI / 180.0;
-  const double Lx = std::sin(az) * std::cos(el), Ly = std::cos(az) * std::cos(el), Lz = std::sin(el);
+  // Two lights: a low key sun (raking light shows craters and ridges) and a weak fill from the opposite side, plus a
+  // curvature-based ambient-occlusion term, so relief reads like a photograph of regolith rather than a flat plot.
+  auto lightVec = [](double azDeg, double elDeg, double& lx, double& ly, double& lz) {
+    const double a = azDeg * M_PI / 180.0, e = elDeg * M_PI / 180.0;
+    lx = std::sin(a) * std::cos(e); ly = std::cos(a) * std::cos(e); lz = std::sin(e);
+  };
+  double Lx, Ly, Lz, Fx, Fy, Fz;
+  lightVec(315.0, 24.0, Lx, Ly, Lz);
+  lightVec(120.0, 55.0, Fx, Fy, Fz);
   const double zrange = std::max(1e-6, zmax_ - zmin_);
   const double steepTan = steepDeg > 0 ? std::tan(steepDeg * M_PI / 180.0) : 1e300;
   const double x0 = ox_ - cell_ / 2, x1 = ox_ + (w_ - 0.5) * cell_, y0 = oy_ - cell_ / 2, y1 = oy_ + (h_ - 0.5) * cell_;
@@ -154,10 +161,20 @@ QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg
       double gx = (bil(r, fx + 0.5, fy) - bil(r, fx - 0.5, fy)) / lc, gy = (bil(r, fx, fy + 0.5) - bil(r, fx, fy - 0.5)) / lc;
       if (!std::isfinite(gx) || !std::isfinite(gy)) gx = gy = 0.0;  // edge of the data: flat shading
       const double nl = std::sqrt(gx * gx + gy * gy + 1.0);
-      const double sh = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
+      const double key = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
+      const double fill = std::max(0.0, (-gx * Fx - gy * Fy + Fz) / nl);
+      const double lap = (bil(r, fx + 1, fy) + bil(r, fx - 1, fy) + bil(r, fx, fy + 1) + bil(r, fx, fy - 1) - 4.0 * z) / lc;
+      const double ao = std::isfinite(lap) ? 1.0 - std::min(0.35, std::max(-0.15, 3.0 * lap)) : 1.0;  // concave = darker
       const double t = std::min(1.0, std::max(0.0, (z - zmin_) / zrange));
-      double rr = 60 + 150 * sh + 25 * t, gg = 62 + 150 * sh + 12 * t, bb = 68 + 150 * sh;
-      if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.55 + 229 * 0.45; gg = gg * 0.55 + 72 * 0.45; bb = bb * 0.55 + 77 * 0.45; }
+      // deterministic grain from the world position: stable while panning at a given zoom, no frame-to-frame shimmer
+      std::uint32_t hsh = std::uint32_t(px * 73856093) ^ std::uint32_t(py * 19349663);
+      hsh = (hsh ^ (hsh >> 13)) * 1274126177u;
+      const double grain = 1.0 + (double((hsh >> 8) & 255) / 255.0 - 0.5) * 0.03;
+      double lum = (0.10 + 0.78 * key + 0.16 * fill) * ao * grain;
+      lum = std::pow(std::min(1.0, std::max(0.0, lum)), 0.85);
+      const double tone = 0.92 + 0.16 * t;  // higher ground slightly brighter (older, less space-weathered)
+      double rr = 255 * lum * 0.80 * tone * 1.04, gg = 255 * lum * 0.80 * tone * 1.00, bb = 255 * lum * 0.80 * tone * 0.93;
+      if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.80 + 229 * 0.20; gg = gg * 0.80 + 72 * 0.20; bb = bb * 0.80 + 77 * 0.20; }
       line[px] = qRgb(int(std::min(255.0, rr)), int(std::min(255.0, gg)), int(std::min(255.0, bb)));
     }
   }

@@ -314,9 +314,38 @@ class GroundControlTests : public QObject {
     QVERIFY(msg.contains("NOT SENT")); QVERIFY(msg.contains("hardware E-stop"));
     QVERIFY(toast.at(0).at(1).toBool());  // shown as an error: nothing was sent
   }
+  void planIsOnlyRunByTheButtonByDefault() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    QVERIFY(!b.autoPlan());
+    b.setRover(50, 50); b.addWaypoint(300, 300); b.addWaypoint(500, 150);
+    QTest::qWait(900);  // longer than the old debounce: nothing may have been planned
+    QVERIFY(!b.hasRoute());
+    b.planNow();
+    QTRY_VERIFY_WITH_TIMEOUT(b.hasRoute(), 20000);
+  }
+  void fastestOrderVisitsPointsInABetterSequence() {
+    QTemporaryDir d;
+    Backend b; QString err;
+    QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
+    // zig-zag order: far, near, far-ish. The shortest open tour is near -> mid -> far.
+    b.setRover(50, 50); b.addWaypoint(500, 500); b.addWaypoint(100, 100); b.addWaypoint(300, 300);
+    b.setOrderMode("given");
+    const RouteView given = b.planBlocking();
+    QVERIFY(given.ok);
+    b.setOrderMode("fastest");
+    const PlanOutput out = Backend::runPlan(&b.terrain(), QJsonDocument::fromJson(b.requestJson()).object(), false);
+    QCOMPARE(out.order.size(), std::size_t(3));
+    QCOMPARE(out.order[0], 1); QCOMPARE(out.order[1], 2); QCOMPARE(out.order[2], 0);
+    const RouteView opt = parseRoute(QJsonDocument::fromJson(out.json).object());
+    QVERIFY(opt.ok);
+    QVERIFY(opt.time < given.time);
+  }
   void autoPlanRunsOnWorkerAndDeliversResult() {
     QTemporaryDir d;
     Backend b; QString err;
+    b.setAutoPlan(true);
     QVERIFY2(b.openTerrain(makeGrid(d, 128, 5.0, false), &err), qPrintable(err));
     QSignalSpy routed(&b, &Backend::routeChanged);
     b.setRover(50, 50);
