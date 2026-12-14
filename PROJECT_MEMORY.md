@@ -52,7 +52,7 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 | 4 | Dockerfile + devcontainer | WRITTEN, NOT BUILT (no Docker on this Mac). devcontainer.json parses as JSON. Core itself builds+tests on arm64 macOS (Apple clang), not yet on Linux aarch64/gcc. |
 | 5 | sparrow_traverse_ros Nav2 plugin | DECISION: user chose REPLACE Smac. Logic in core `traverse_planner.hpp` (57 tests pass). ROS package written but NOT BUILT (no ROS on this Mac). |
 | 6 | TraverseGoal msg/action | DONE in core (traverse_goal.hpp: validate + JSON + toRequest; 7 tests, suite 64 pass). ROS msg/TraverseGoal.msg + action/Traverse.action written, NOT BUILT. No action SERVER node yet (needs rclcpp_action; ask before adding). |
-| 7 | Phone web UI | todo |
+| 7 | Ground-control app (CHANGED by user: laptop app, Qt 6/QML + C++ instead of phone web UI) | DONE for map/waypoints/planning/stats/battery/charts/stop-request/import-export: `sparrow_ground_control/` (18 QtTest pass, also under ASan; screenshot self-test looked at). Core gained route_planner.hpp + sparrow_plan CLI (suite 71 pass). NO rover link yet (StandaloneLink); stop button reports NOT SENT. Qt installed via brew. 8192^2 map scale check measured; 40000^2 not. |
 | 8 | Gazebo world + launch | todo (may not be finishable here) |
 | 9 | tc netem link-delay test | todo (tc is Linux-only) |
 | 10 | Python GeoTIFF preprocessing | todo |
@@ -79,3 +79,9 @@ MR-233 climb slope, MR-231 tip-over/cross-slope, MR-241 speed range, MR-251 endu
 - FINDING (needs user decision): with sunlight on, optimal paths dither/cusp to dodge shadows because a move costs ~1.7 s but advances the sun clock a full 3 s slot, which is cheaper than waiting 3 s. Default policy rejects them (curvature_violation). Options: wait cost below move cost, charge max(t, slots*slot_s) per move, or a no-reversal rule. Do NOT change the cost model without asking.
 - Install/export of the core verified with a find_package consumer (EXPORT_NAME core => sparrow_traverse::core).
 - Not yet done in the plugin: runtime keep-out brush updates from the UI (step 7) and the TraverseGoal message (step 6).
+
+## Step 7 notes
+- User switched step 7 from phone web UI to a laptop all-in-one app and chose Qt 6/QML (installed via Homebrew, ~all Qt modules).
+- Stop button = REQUEST only; real stop stays on the Teensy. Browser prototype was deleted (never run in a browser).
+- Qt's `slots` keyword macro collided with a variable in core; renamed to `nslots`.
+- Bug found: MapViewItem must wait for its in-flight render before the mapped terrain is freed (fixed, test passes under ASan).

@@ -1,0 +1,49 @@
+# SPARROW Ground Control (Qt 6 / QML)
+
+Laptop app for planning and, later, commanding the rover. Replaces the "phone web UI" of step 7.
+
+**It only REQUESTS.** Plans, motion and stop are requests. Stop and safing live on the rover's Teensy (watchdogs, ELRS
+failsafe, drive-inhibit latch); mux priority is stop > teleop > Nav2. The STOP REQUEST button is a convenience, never a
+replacement for the hardware E-stop, and in standalone mode it reports "NOT SENT".
+
+## Build and run
+```
+brew install qt cmake ninja                # Qt 6.5+; tested with 6.12.1
+cmake -S sparrow_ground_control -B build-gc -G Ninja -DCMAKE_PREFIX_PATH=$(brew --prefix)
+cmake --build build-gc
+./build-gc/sparrow_ground_control --grid sparrow_ground_control/data/demo.spgrid
+./build-gc/gc_tests                         # QCOMPARE suite; QT_QPA_PLATFORM=offscreen for headless
+./build-gc/sparrow_ground_control --grid data/demo.spgrid --screenshot out.png   # headless self-test render
+```
+Terrain files are SPGRID01 (see `sparrow_traverse_core/include/sparrow_traverse/grid_file.hpp`). A synthetic one:
+`sparrow_plan --make-demo-grid out.spgrid 128 5 7` (size, cell m, seed). Real maps come from step 10's preprocessing.
+
+## What it does now
+- Map with hillshade, pan/zoom, hover readout (x, y, elevation, slope), red shading where terrain exceeds the climb limit.
+- Set the rover position, click multiple waypoints (drag to move, right-click to remove), paint keep-out rectangles.
+- Plans start -> w1 -> w2 -> ... leg by leg with the real core planner on a worker thread (auto re-plan, debounced).
+  Fastest or Safest, optional sunlight-only, start battery, climb-slope limit (25 vs 30 deg is still an open project
+  question, so it is a parameter), sun clock offset.
+- Per route and per leg: distance, travel time, max slope, planning time; battery at start/end/lowest; alerts for a
+  rejected leg (with the planner's reason), battery under the floor, corners tighter than the turn radius.
+- Elevation and projected-battery charts; hovering a chart moves a marker along the route on the map.
+- Export / import plan JSON (`sparrow-route-1`, same format the planner emits). Import shows a plan without re-planning.
+
+## Big maps
+The terrain file is memory-mapped, never loaded whole. A box-averaged overview pyramid is built in the background and the
+renderer picks the level that matches the zoom; zoomed-in views read only the visible window. Measured on this laptop
+(Apple M-series, file in page cache) with an 8192 x 8192 grid (268 MB): open 0 ms, overviews 0.5 s, full-map render 24 ms,
+zoomed render 35 ms. **Not measured:** the 40000 x 40000 LOLA maps (6.4 GB; building overviews reads every cell once, so
+expect it to be disk-bound) and any GPU path (rendering is CPU, on a worker thread).
+Planning runs on a window around the route (route bounding box + margin, capped at 1536 x 1536 cells; the cap is a
+TBD placeholder to be set from Orin measurements). A route too large for the window is rejected with a message.
+
+## Not done / not verified
+- **No rover link.** `StandaloneLink` only. Telemetry (pose, battery), "Drive route" and a real stop request arrive with a
+  ROS link implementing `IRoverLink` (rclcpp: Traverse action, stop-request topic, pose + battery subscriptions).
+  That needs a ROS install, so it has to be built in the devcontainer.
+- **Battery numbers are a placeholder model**, not measurements (330 Wh, 66 Wh floor, 60 W base load, ...).
+- **Waypoint order is the order you click.** No reordering/optimisation yet.
+- **Sunlight dithering** (see PROJECT_MEMORY.md) is unresolved: sunlight plans may be rejected as curvature violations.
+- Shading at coarse zoom levels uses averaged heights, so its slope overlay is approximate.
+- Telemetry plots, logging/replay, geofence editing and checklists are not built.

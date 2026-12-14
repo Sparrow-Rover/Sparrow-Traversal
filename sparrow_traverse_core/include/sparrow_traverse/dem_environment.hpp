@@ -100,7 +100,7 @@ class DemEnvironment final : public IEnvironment {
   int height() const override { return g_.h; }
   bool timeDependent() const override { return sun_ != nullptr; }
   // Sun clock offset: plan slot t maps to schedule slot t + offset (mission clock at plan time).
-  void setSunSlotOffset(int slots) { sun_offset_ = slots; }
+  void setSunSlotOffset(int nslots) { sun_offset_ = nslots; }
   int horizon() const override { return sun_ ? std::max(1, sun_->horizon() - sun_offset_) : 1; }
   bool cellFree(int x, int y) const override { return g_.in(x, y) && !keepOut(x, y); }
   bool batteryEnabled() const override { return bat_ != nullptr; }
@@ -111,8 +111,8 @@ class DemEnvironment final : public IEnvironment {
     for (const auto& mv : kMoves) {
       EdgeMetrics m;
       if (!evaluateEdge(s.x, s.y, mv[0], mv[1], m)) continue;
-      const int slots = std::max(1, int(std::lround(m.time_s / cfg_.sun.slot_s)));
-      const int tn = s.t + slots;
+      const int nslots = std::max(1, int(std::lround(m.time_s / cfg_.sun.slot_s)));
+      const int tn = s.t + nslots;
       const int x2 = s.x + mv[0], y2 = s.y + mv[1];
       bool lit = false;
       if (sun_) {

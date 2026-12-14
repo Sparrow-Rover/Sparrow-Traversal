@@ -140,7 +140,7 @@ class TraversePlanner {
           if (!geofence_.contains(grid_.origin_x + x * grid_.cell, grid_.origin_y + y * grid_.cell)) geo_mask_[grid_.idx(x, y)] = 1;
     invalidate();
   }
-  void setSunSlotOffset(int slots) { set_.sun_slot_offset = slots; invalidate(); }
+  void setSunSlotOffset(int nslots) { set_.sun_slot_offset = nslots; invalidate(); }
 
   TraverseResponse plan(const TraverseRequest& req) {
     const auto t0 = std::chrono::steady_clock::now();

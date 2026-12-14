@@ -1,0 +1,166 @@
+#include "terrain_source.h"
+#include <QtEndian>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+static_assert(Q_BYTE_ORDER == Q_LITTLE_ENDIAN, "SPGRID01 is little-endian; this build assumes a little-endian host");
+
+namespace {
+constexpr qint64 kHeader = 40;
+constexpr int kMaxOverviewDim = 4096;
+}  // namespace
+
+bool TerrainSource::open(const QString& path, QString* err) {
+  auto fail = [&](const QString& m) { if (err) *err = m; return false; };
+  auto f = std::make_unique<QFile>(path);
+  if (!f->open(QIODevice::ReadOnly)) return fail("cannot open " + path + ": " + f->errorString());
+  char hdr[kHeader];
+  if (f->read(hdr, kHeader) != kHeader) return fail("file too short for an SPGRID01 header");
+  if (std::memcmp(hdr, "SPGRID01", 8) != 0) return fail("not an SPGRID01 file (bad magic)");
+  qint32 w, h;
+  double cell, ox, oy;
+  std::memcpy(&w, hdr + 8, 4); std::memcpy(&h, hdr + 12, 4);
+  std::memcpy(&cell, hdr + 16, 8); std::memcpy(&ox, hdr + 24, 8); std::memcpy(&oy, hdr + 32, 8);
+  if (w < 2 || h < 2 || !(cell > 0) || !std::isfinite(cell) || !std::isfinite(ox) || !std::isfinite(oy))
+    return fail("implausible grid header");
+  const qint64 bytes = qint64(w) * qint64(h) * 4;
+  if (f->size() != kHeader + bytes) return fail("file size does not match its header");
+  uchar* m = f->map(kHeader, bytes);
+  if (!m) return fail("could not memory-map the file: " + f->errorString());
+  file_ = std::move(f);
+  z_ = reinterpret_cast<const float*>(m);
+  w_ = w; h_ = h; cell_ = cell; ox_ = ox; oy_ = oy;
+  levels_.clear();
+  ready_ = false;
+  return true;
+}
+
+bool TerrainSource::buildOverviews(const std::function<void(double)>& progress, const std::atomic<bool>* cancel) {
+  if (!z_) return false;
+  levels_.clear();
+  int f0 = 1;
+  while ((std::max(w_, h_) + f0 - 1) / f0 > kMaxOverviewDim) f0 *= 2;
+  double lo = 1e300, hi = -1e300;
+  auto boxLevel = [&](const float* src, int sw, int sh, int sf, int tf, Level& L, bool trackRange) {
+    // average tf x tf blocks of src (itself a level with factor sf); output factor sf*tf
+    L.f = sf * tf; L.w = (sw + tf - 1) / tf; L.h = (sh + tf - 1) / tf;
+    L.z.assign(std::size_t(L.w) * std::size_t(L.h), 0.f);
+    for (int y = 0; y < L.h; ++y) {
+      if (cancel && cancel->load()) return false;
+      for (int x = 0; x < L.w; ++x) {
+        double sum = 0; int n = 0;
+        for (int dy = 0; dy < tf; ++dy) {
+          const int yy = y * tf + dy; if (yy >= sh) break;
+          for (int dx = 0; dx < tf; ++dx) {
+            const int xx = x * tf + dx; if (xx >= sw) break;
+            const float v = src[std::size_t(yy) * std::size_t(sw) + std::size_t(xx)];
+            sum += v; ++n;
+            if (trackRange) { lo = std::min<double>(lo, v); hi = std::max<double>(hi, v); }
+          }
+        }
+        L.z[std::size_t(y) * std::size_t(L.w) + std::size_t(x)] = float(sum / std::max(1, n));
+      }
+      if (progress && trackRange && (y & 63) == 0) progress(0.9 * double(y) / L.h);
+    }
+    return true;
+  };
+  Level first;
+  if (!boxLevel(z_, w_, h_, 1, std::max(2, f0), first, true)) return false;  // f0==1 still builds the factor-2 level
+  zmin_ = lo; zmax_ = hi;
+  levels_.push_back(std::move(first));
+  while (std::max(levels_.back().w, levels_.back().h) > 16) {
+    Level next;
+    const Level& p = levels_.back();
+    if (!boxLevel(p.z.data(), p.w, p.h, p.f, 2, next, false)) return false;
+    levels_.push_back(std::move(next));
+  }
+  if (progress) progress(1.0);
+  ready_ = true;
+  return true;
+}
+
+TerrainSource::Ref TerrainSource::ref(int idx) const {
+  if (idx < 0) return {z_, w_, h_, 1};
+  const Level& L = levels_[std::size_t(idx)];
+  return {L.z.data(), L.w, L.h, L.f};
+}
+
+double TerrainSource::bil(const Ref& r, double fx, double fy) {
+  if (!std::isfinite(fx) || !std::isfinite(fy)) return 0.0;  // int(NaN) is UB; a bad view must not read out of bounds
+  fx = std::min(std::max(fx, 0.0), double(r.w - 1));
+  fy = std::min(std::max(fy, 0.0), double(r.h - 1));
+  const int x0 = int(fx), y0 = int(fy), x1 = std::min(x0 + 1, r.w - 1), y1 = std::min(y0 + 1, r.h - 1);
+  const double ax = fx - x0, ay = fy - y0;
+  auto at = [&](int x, int y) { return double(r.z[std::size_t(y) * std::size_t(r.w) + std::size_t(x)]); };
+  return (at(x0, y0) * (1 - ax) + at(x1, y0) * ax) * (1 - ay) + (at(x0, y1) * (1 - ax) + at(x1, y1) * ax) * ay;
+}
+
+bool TerrainSource::contains(double x, double y) const {
+  return z_ && x >= ox_ - cell_ / 2 && x <= ox_ + (w_ - 0.5) * cell_ && y >= oy_ - cell_ / 2 && y <= oy_ + (h_ - 0.5) * cell_;
+}
+double TerrainSource::elevation(double x, double y) const { return bil(ref(-1), (x - ox_) / cell_, (y - oy_) / cell_); }
+double TerrainSource::slopeDeg(double x, double y) const {
+  const Ref r = ref(-1);
+  const double fx = (x - ox_) / cell_, fy = (y - oy_) / cell_;
+  const double gx = (bil(r, fx + 1, fy) - bil(r, fx - 1, fy)) / (2 * cell_), gy = (bil(r, fx, fy + 1) - bil(r, fx, fy - 1)) / (2 * cell_);
+  return std::atan(std::hypot(gx, gy)) * 180.0 / M_PI;
+}
+
+MapView TerrainSource::fit(int pxW, int pxH) const {
+  MapView v;
+  if (!z_ || pxW <= 0 || pxH <= 0) return v;
+  v.s = std::min(pxW / widthM(), pxH / heightM()) * 0.96;
+  v.vx = ox_ - cell_ / 2 - (pxW / v.s - widthM()) / 2;
+  v.vy = oy_ - cell_ / 2 - (pxH / v.s - heightM()) / 2;
+  return v;
+}
+
+QImage TerrainSource::render(const MapView& v, int pxW, int pxH, double steepDeg) const {
+  QImage img(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
+  img.fill(Qt::transparent);
+  if (!z_ || pxW <= 0 || pxH <= 0) return img;
+  if (!(v.s > 0) || !std::isfinite(v.s) || !std::isfinite(v.vx) || !std::isfinite(v.vy)) return img;
+  const double mpp = 1.0 / v.s;
+  int best = -1;  // base
+  if (ready_.load())
+    for (int i = 0; i < int(levels_.size()); ++i)
+      if (levels_[std::size_t(i)].f * cell_ <= mpp) best = i;
+  const Ref r = ref(best);
+  const double lc = cell_ * r.f;  // metres per cell at this level
+  const double el = 40.0 * M_PI / 180.0, az = 315.0 * M_PI / 180.0;
+  const double Lx = std::sin(az) * std::cos(el), Ly = std::cos(az) * std::cos(el), Lz = std::sin(el);
+  const double zrange = std::max(1e-6, zmax_ - zmin_);
+  const double steepTan = steepDeg > 0 ? std::tan(steepDeg * M_PI / 180.0) : 1e300;
+  const double x0 = ox_ - cell_ / 2, x1 = ox_ + (w_ - 0.5) * cell_, y0 = oy_ - cell_ / 2, y1 = oy_ + (h_ - 0.5) * cell_;
+  for (int py = 0; py < pxH; ++py) {
+    QRgb* line = reinterpret_cast<QRgb*>(img.scanLine(py));
+    const double wy = v.vy + (pxH - py - 0.5) / v.s;
+    if (wy < y0 || wy > y1) continue;
+    for (int px = 0; px < pxW; ++px) {
+      const double wx = v.vx + (px + 0.5) / v.s;
+      if (wx < x0 || wx > x1) continue;
+      const double fx = ((wx - ox_) / cell_ - (r.f - 1) * 0.5) / r.f, fy = ((wy - oy_) / cell_ - (r.f - 1) * 0.5) / r.f;
+      const double z = bil(r, fx, fy);
+      const double gx = (bil(r, fx + 0.5, fy) - bil(r, fx - 0.5, fy)) / lc, gy = (bil(r, fx, fy + 0.5) - bil(r, fx, fy - 0.5)) / lc;
+      const double nl = std::sqrt(gx * gx + gy * gy + 1.0);
+      const double sh = std::max(0.0, (-gx * Lx - gy * Ly + Lz) / nl);
+      const double t = std::min(1.0, std::max(0.0, (z - zmin_) / zrange));
+      double rr = 60 + 150 * sh + 25 * t, gg = 62 + 150 * sh + 12 * t, bb = 68 + 150 * sh;
+      if (std::hypot(gx, gy) > steepTan) { rr = rr * 0.55 + 229 * 0.45; gg = gg * 0.55 + 72 * 0.45; bb = bb * 0.55 + 77 * 0.45; }
+      line[px] = qRgb(int(std::min(255.0, rr)), int(std::min(255.0, gg)), int(std::min(255.0, bb)));
+    }
+  }
+  return img;
+}
+
+bool TerrainSource::crop(int x0, int y0, int x1, int y1, sparrow::HeightGrid& out) const {
+  x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(w_, x1); y1 = std::min(h_, y1);
+  if (!z_ || x1 - x0 < 2 || y1 - y0 < 2) return false;
+  out = sparrow::HeightGrid(x1 - x0, y1 - y0, cell_);
+  out.origin_x = ox_ + x0 * cell_;
+  out.origin_y = oy_ + y0 * cell_;
+  for (int y = y0; y < y1; ++y)
+    std::memcpy(&out.z[std::size_t(y - y0) * std::size_t(out.w)], z_ + std::size_t(y) * std::size_t(w_) + std::size_t(x0), std::size_t(out.w) * 4);
+  return true;
+}
